@@ -321,7 +321,7 @@ def key(job):
     return tuple(job[k] for k in ('store', 'app_id', 'country', 'language'))
 
 
-def claim_details(db, countries, language, lease_seconds, limit=50, watchlist=False, now=None, google_limit=20, apple_limit=50, *, due_by=None, batch_window=None):
+def claim_details(db, countries, language, lease_seconds, limit=50, watchlist=False, now=None, google_limit=20, apple_limit=50, *, due_by=None, batch_window=None, cash_loans=False):
     """Claim only the jobs served by the next HTTP request, in a short transaction."""
     from .collection_batch import can_batch, retry_condition, NETWORK_ERRORS, batch_due_limit
     now = time.time() if now is None else now
@@ -331,6 +331,10 @@ def claim_details(db, countries, language, lease_seconds, limit=50, watchlist=Fa
         source = 'jobs j JOIN watchlist w USING(store,app_id,country,language)'
         columns = 'j.*,w.id watch_id,w.refresh_hours'
         where += ' AND w.enabled=1'
+    elif cash_loans:
+        from .cash_loans import PENDING_JOBS, PENDING
+        source, columns = PENDING_JOBS, 'j.*'
+        where += ' AND '+PENDING
     else:
         source, columns = 'jobs j', 'j.*'
         where += ' AND j.country IN ('+','.join('%s' for _ in countries)+') AND j.language=%s'
@@ -390,7 +394,7 @@ def claim_details(db, countries, language, lease_seconds, limit=50, watchlist=Fa
             job['token'] = token
             job['lease_until'] = now+lease_seconds
     from .collection_lineage import record_dispatch
-    record_dispatch(db,'details' if watchlist else 'pool',first['store'],len(jobs))
+    record_dispatch(db,'details' if watchlist else 'cash_loans' if cash_loans else 'pool',first['store'],len(jobs))
     return jobs
 
 

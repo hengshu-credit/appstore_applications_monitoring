@@ -50,7 +50,11 @@ def save_result(db, cfg, job, result=None, error=None, now=None):
             payload = previous["payload"].decode("utf8") if previous and previous["payload"] is not None else None
             stored = marker(payload)
             digest = previous["digest"] if previous else None
+            from . import cash_loans
             if outcome == "ok":
+                match = cash_loans.evidence(job['store'], result.payload)
+                if match and cash_loans.include(db, job, now):
+                    events.append(('cash_loan_added', match))
                 from .growth import record
                 record(db, job, result.payload, now, raw_path)
                 from .app_icons import remember
@@ -93,6 +97,7 @@ def save_result(db, cfg, job, result=None, error=None, now=None):
                     events.append(("region_unavailable", {"confirmations": misses, "evidence": raw_path}))
             else:
                 raise ValueError(f"Unknown result outcome: {outcome}")
+            cash_loans.finish(db, k)
             db.execute("""INSERT INTO listings VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                 ON DUPLICATE KEY UPDATE state=VALUES(state),checked_at=VALUES(checked_at),
                 last_success=VALUES(last_success),misses=VALUES(misses),

@@ -45,6 +45,7 @@ export function createGroupWorkspace(ctx) {
   };
   const eventNames = {
     first_verified: "首次验证在架",
+    cash_loan_added: "自动识别加入现金贷分组",
     reappeared: "重新出现",
     region_unavailable: "确认下架",
   };

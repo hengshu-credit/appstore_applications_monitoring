@@ -83,7 +83,7 @@ def collector_config(db,cfg,lane=None):
     settings=rows(db)
     overrides={}
     for name,key in [('apple_lookup','apple_lookup_batch_size'),('google_play','google_rpc_batch_size')]:
-        if name=='google_play' and lane not in ('details','pool','icons'):continue
+        if name=='google_play' and lane not in ('details','pool','icons','cash_loans'):continue
         size=settings.get(name,{}).get('batch_size')
         if type(size) is int and 1<=size<=CATALOG[name]['batch_max']:overrides[key]=size
     return cfg|overrides

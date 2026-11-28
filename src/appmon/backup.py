@@ -106,6 +106,9 @@ def verify(archive):
         raise ValueError('备份存在重复路径')
     manifest = json.loads(archive.read('manifest.json'))
     expected_tables = set(TABLES)
+    loan_tables = {'cash_loan_checks', 'app_group_rules'}
+    if loan_tables.isdisjoint(manifest['tables']):
+        expected_tables -= loan_tables
     if 'ad_tracking_schedules' not in manifest['tables']:
         expected_tables.remove('ad_tracking_schedules')  # Earlier backups had no recurring ad opt-ins.
     window_tables={'collection_task_windows','collection_latest_submissions','collection_expired_receipts'}

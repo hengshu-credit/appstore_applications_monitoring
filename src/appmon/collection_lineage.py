@@ -3,12 +3,13 @@ import logging
 import time
 from urllib.parse import urlsplit
 
-from . import collection_tasks, collection_limits, dispatcher, pipelines
+from . import cash_loans, collection_tasks, collection_limits, dispatcher, pipelines
 from .task_logs import emit
 
 log = logging.getLogger(__name__)
 KINDS = dict(details='应用详情',keywords='关键词排名',chart='分类榜单',reviews='用户评论',
-             featured='编辑推荐',permissions='声明权限',icons='应用图标',screenshots='应用截图',pool='全池详情')
+             featured='编辑推荐',permissions='声明权限',icons='应用图标',screenshots='应用截图',pool='全池详情',
+             cash_loans='现金贷候选核验')
 from .source_tasks import KINDS as SOURCE_KINDS
 from . import ad_sources, ad_channels
 KINDS.update(SOURCE_KINDS)
@@ -58,7 +59,7 @@ def source_for(kind, store):
     if kind in SOURCE_KINDS:return 'ads' if kind=='aso_popularity' else 'aso_file'
     if kind in ('icons','screenshots'):return 'cdn'
     if store=='google':return 'google'
-    return {'details':'lookup','pool':'lookup','keywords':'search','chart':'rss','reviews':'rss','featured':'today'}.get(kind)
+    return {'details':'lookup','pool':'lookup','cash_loans':'lookup','keywords':'search','chart':'rss','reviews':'rss','featured':'today'}.get(kind)
 
 
 def http_source(url):
@@ -115,11 +116,22 @@ def queue_counts(db,cfg,store,now):
         state=f"CASE WHEN {scope} THEN 'out_of_scope' ELSE 'paused' END"
         eligible='0'
         state_args=(*pool['countries'],pool['language'])
-    # Count the covering jobs index once, then subtract the small priority watch set.
+    # Count the jobs index once, subtracting watches and pending one-shot checks.
     sql=f"SELECT j.store,{state} task_state,COUNT(*) n,{eligible} eligible FROM jobs j"
     total=db.execute(sql+' WHERE 1=1'+clauses+' GROUP BY j.store,task_state',(*state_args,*extra)).fetchall()
     watches=db.execute(sql+' JOIN watchlist w USING(store,app_id,country,language) WHERE 1=1'+clauses+' GROUP BY j.store,task_state',(*state_args,*extra)).fetchall()
     excluded={(r['store'],r['task_state']):r for r in watches}
+    candidates=db.execute(f'''SELECT j.store,{state} pool_state,{eligible} pool_eligible,COUNT(*) n,
+        CASE WHEN j.lease_until>%s THEN 'running' WHEN j.failures>0 THEN 'error'
+             WHEN j.due<=%s THEN 'pending' ELSE 'scheduled' END task_state,
+        SUM(j.due<=%s AND j.lease_until<=%s) eligible FROM {cash_loans.PENDING_JOBS}
+        WHERE {cash_loans.PENDING}{clauses} GROUP BY j.store,pool_state,task_state''',
+        (*state_args,now,now,now,now,*extra)).fetchall()
+    for candidate in candidates:
+        overlap=excluded.setdefault((candidate['store'],candidate['pool_state']),{'n':0,'eligible':0})
+        overlap['n']+=candidate['n']
+        overlap['eligible']+=candidate['pool_eligible']
+        rows.append({k:candidate[k] for k in ('store','task_state','eligible','n')} | {'kind':'cash_loans'})
     for row in total:
         watch=excluded.get((row['store'],row['task_state']),{})
         row['n']-=watch.get('n',0)
@@ -235,23 +247,27 @@ def report(db,cfg,store='all',hours=24):
         count=sum(n for (origin,_),n in submitted.items() if origin==identifier)
         node(identifier,label,0,value=count,unit='已提交任务',
             note='所选窗口和商店内已接收的任务需求，重复目标可共享队列',link='#collection?view=tasks')
-    timer=node('timer','周期任务到期',0,value=sum(int(r['eligible'] or 0) for r in queues if r['kind'] not in SOURCE_KINDS),unit='可领取目标',note='周期是任务来源之一；一次性提交直接进入对应队列')
+    timer=node('timer','周期任务到期',0,value=sum(int(r['eligible'] or 0) for r in queues if r['kind'] not in SOURCE_KINDS and r['kind']!='cash_loans'),unit='可领取目标',note='周期是任务来源之一；一次性提交直接进入对应队列')
     control=collection_limits.settings(db,cfg);worker=dispatcher.status(db)
     for kind,label in KINDS.items():
         matching=[r for r in queues if r['kind']==kind];states={}
         for row in matching:states[row['task_state']]=states.get(row['task_state'],0)+int(row['n'])
         total=sum(states.values());eligible=sum(int(r['eligible'] or 0) for r in matching)
+        link={'pool':'#collection?view=pipelines','cash_loans':'#groups'}.get(kind,'#collection?kind='+kind)
         node('q:'+kind,label,1,kind=kind,value=total,unit='共享目标',states=states,eligible=eligible,
-             note='当前队列快照；同一目标可被多个计划复用',link='#collection?view=pipelines' if kind=='pool' else '#collection?kind='+kind)
-        batch=cfg.get('apple_lookup_batch_size',50) if kind in ('details','pool') else cfg.get('google_rpc_batch_size',20)
+             note='当前队列快照；同一目标可被多个计划复用',link=link)
+        batch=cfg.get('apple_lookup_batch_size',50) if kind in ('details','pool','cash_loans') else cfg.get('google_rpc_batch_size',20)
         if kind in ('featured','screenshots'):batch=1
         if kind in SOURCE_KINDS or kind=='icons':batch=cfg.get('collection_batch_size',2000)
         if kind=='ad_apple' or kind in ad_channels.SOCIAL:batch=1
         direct_claims=max(0,claims.get(kind,0)-sum(v.get(kind,0) for v in mixed.values())) if kind in claims else None
         node('d:'+kind,'动态分配 · '+label,2,kind=kind,value=direct_claims,unit='已消费任务',eligible=eligible,
              batch_limit=batch,workers=worker['workers'],paused=control['paused'],note='兼容商店、国家、语言和协议才组批；多个消费者共享额度',link='#collection?view=tasks')
-        for origin in ('platform','external'):edge(origin,'q:'+kind,kind,submitted.get((origin,kind)),'次任务提交')
-        if kind not in SOURCE_KINDS:edge('timer','q:'+kind,kind)
+        if kind=='cash_loans':
+            for discovery in ('chart','keywords'):edge('q:'+discovery,'q:'+kind,kind)
+        else:
+            for origin in ('platform','external'):edge(origin,'q:'+kind,kind,submitted.get((origin,kind)),'次任务提交')
+            if kind not in SOURCE_KINDS:edge('timer','q:'+kind,kind)
         edge('q:'+kind,'d:'+kind,kind,direct_claims,'次任务消费')
         for s,counts in mixed.items():
             if kind in counts:edge('q:'+kind,'d:mixed_'+s,kind,counts[kind],'次任务消费')

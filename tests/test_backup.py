@@ -17,6 +17,7 @@ class BackupTest(OceanBaseTestCase):
         with zipfile.ZipFile(current) as original, zipfile.ZipFile(legacy,'w') as out:
             manifest=verify(original)
             newer_tables={'ad_tracking_schedules','collection_request_aliases','collection_plan_keys',
+                         'cash_loan_checks','app_group_rules',
                          'collection_task_windows','collection_latest_submissions','collection_expired_receipts'}
             for table in newer_tables:
                 del manifest['tables'][table]

@@ -10,7 +10,7 @@ from .collection_batch import PAGE_DUE, IMMEDIATE_DUE_MAX, RECOVERY_DUE_MAX
 from .batch_limits import APPLE_DETAIL_MAX,GOOGLE_RPC_MAX,BatchWindow
 
 log = logging.getLogger(__name__)
-LANES = ('details', 'keywords', 'chart', 'reviews', 'featured', 'permissions', 'icons', 'screenshots', 'pool', 'sources')
+LANES = ('details', 'keywords', 'chart', 'reviews', 'featured', 'permissions', 'icons', 'screenshots', 'pool', 'sources', 'cash_loans')
 
 
 def ready(db, cfg, lane, now, *, due_by=None):
@@ -21,7 +21,11 @@ def ready(db, cfg, lane, now, *, due_by=None):
     if lane == 'sources':
         from .source_tasks import admitted
         return db.execute(f'SELECT 1 FROM collection_source_tasks WHERE {admitted()} AND enabled=1 AND due<=%s AND lease_until<=%s AND failures<3 LIMIT 1',(due_by,now)).fetchone() is not None
-    if lane == 'details':
+    if lane == 'cash_loans':
+        from .cash_loans import PENDING_JOBS, PENDING
+        sql = f'SELECT 1 FROM {PENDING_JOBS} WHERE {PENDING} AND j.due<=%s AND j.lease_until<=%s LIMIT 1'
+        args = (due_by, now)
+    elif lane == 'details':
         sql = '''SELECT 1 FROM watchlist w JOIN jobs j USING(store,app_id,country,language)
             WHERE w.enabled=1 AND j.due<=%s AND j.lease_until<=%s LIMIT 1'''
         args = (due_by, now)
@@ -123,10 +127,10 @@ def run_batch(db, cfg, lane, due_by=None):
         if lane=='screenshots':
             from .app_media import work
             return work(cfg,db,client,due_by=due_by)
-        if lane in ('details','pool'):
+        if lane in ('details','pool','cash_loans'):
             from .detail_batches import work_details
             return work_details(cfg,db,max(size,cfg.get('apple_lookup_batch_size',50)),client,
-                                watchlist=lane=='details',managed=lane=='pool',max_requests=1,due_by=due_by)
+                                watchlist=lane=='details',managed=lane=='pool',cash_loans=lane=='cash_loans',max_requests=1,due_by=due_by)
         if lane == 'keywords':
             from .keywords import save_search
             from .target_batches import work_targets

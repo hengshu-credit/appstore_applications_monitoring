@@ -113,6 +113,9 @@ def save_search(db, cfg, target, result=None, error=None, now=None):
             remember_many(db,[((target['store'],app['app_id'],target['country'],target['language']),
                                app.get('name'),app.get('icon')) for app in apps])
             if apps:
+                from . import cash_loans
+                if cash_loans.loan_query(target['keyword']):
+                    cash_loans.queue(db, target, apps)
                 db.executemany("INSERT INTO keyword_ranks(run_id,app_id,position,name) VALUES(%s,%s,%s,%s)",
                                [(run_id, a["app_id"], n, a["name"]) for n, a in enumerate(apps, 1)])
             db.execute('''UPDATE keyword_targets SET previous_success_id=latest_success_id,

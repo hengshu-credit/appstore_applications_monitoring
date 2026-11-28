@@ -7,7 +7,7 @@ import time
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 import pymysql
-from .db import add_apps, dump
+from .db import add_apps, dump, key
 from .catalog import listing_category
 from .intelligence import market, text
 from . import app_permissions, metric_facts, listing_status
@@ -34,8 +34,13 @@ def update(db, identifier, value):
     name=text(value.get('name'));description=value.get('description','');revision=value.get('revision')
     if not isinstance(description,str) or len(description)>2000 or type(revision) is not int:raise ValueError('分组说明或版本无效')
     try:
-        changed=db.execute('UPDATE app_groups SET name=%s,description=%s,revision=revision+1,updated_at=%s WHERE id=%s AND revision=%s',
-            (name,description,time.time(),identifier,revision)).rowcount
+        from . import cash_loans
+        with db:
+            previous = db.execute('SELECT name FROM app_groups WHERE id=%s FOR UPDATE',(identifier,)).fetchone()
+            changed=db.execute('UPDATE app_groups SET name=%s,description=%s,revision=revision+1,updated_at=%s WHERE id=%s AND revision=%s',
+                (name,description,time.time(),identifier,revision)).rowcount
+            if changed and previous['name']==cash_loans.GROUP:
+                cash_loans.bind_group(db, identifier)
     except pymysql.IntegrityError:raise ValueError('分组名称已存在') from None
     if not changed:raise ValueError('分组已更新，请刷新后重试')
     return group(db,identifier)
@@ -117,12 +122,19 @@ def add_members(db, identifier, value):
 
 
 def remove_members(db, identifier, value):
-    group(db,identifier);ids=value.get('ids')
+    owner=group(db,identifier);ids=value.get('ids')
     if not isinstance(ids,list) or not 1<=len(ids)<=10000 or any(type(v) is not int or v<=0 for v in ids):raise ValueError('请选择要移出的分组成员')
     placeholders=','.join('%s' for _ in ids)
     with db:
-        owned=db.execute(f'SELECT id FROM app_group_members WHERE group_id=%s AND id IN ({placeholders}) FOR UPDATE',(identifier,*ids)).fetchall()
+        owned=db.execute(f'SELECT * FROM app_group_members WHERE group_id=%s AND id IN ({placeholders}) FOR UPDATE',(identifier,*ids)).fetchall()
         if owned:
+            from . import cash_loans
+            if owner['name']==cash_loans.GROUP:
+                cash_loans.bind_group(db, identifier)
+            if db.execute("SELECT 1 FROM app_group_rules WHERE rule_name='cash_loans' AND group_id=%s",(identifier,)).fetchone():
+                db.executemany("""INSERT INTO cash_loan_checks(store,app_id,country,language,state)
+                    VALUES(%s,%s,%s,%s,'excluded') ON DUPLICATE KEY UPDATE state='excluded'""",
+                    [key(row) for row in owned])
             db.execute('DELETE FROM app_group_adjustments WHERE member_id IN ('+','.join('%s' for _ in owned)+')',tuple(r['id'] for r in owned))
         count=db.execute(f'DELETE FROM app_group_members WHERE group_id=%s AND id IN ({placeholders})',(identifier,*ids)).rowcount
     return dict(removed=count,note='仅移出本组，其他分组、采集任务及历史记录保留')

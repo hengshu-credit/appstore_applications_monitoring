@@ -173,6 +173,9 @@ def save_observation(db, cfg, target, result=None, error=None, now=None):
                 if apps:
                     add_apps(db,[(target['store'],item['app_id'],item.get('name'),target['category'] or None) for item in apps],
                              f"{target['kind']}:{target['id']}",now)
+                    from . import cash_loans
+                    if target['kind']=='chart' and target['category']==cash_loans.FINANCE[target['store']]:
+                        cash_loans.queue(db, target, apps)
                     from .app_icons import remember_many
                     remember_many(db,[((target['store'],item['app_id'],target['country'],target['language']),
                                        item.get('name'),item.get('icon')) for item in apps])

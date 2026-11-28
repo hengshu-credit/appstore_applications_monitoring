@@ -74,6 +74,7 @@ export function createResearchPages(ctx) {
   const eventNames = {
     first_verified: "首次验证",
     metadata_changed: "资料变化",
+    cash_loan_added: "自动识别加入现金贷分组",
     region_unavailable: listingStates.region_unavailable,
     reappeared: "重新出现",
   };

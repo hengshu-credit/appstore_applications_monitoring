@@ -1,6 +1,9 @@
 from .db import APP_KEY, REGION
 
 TABLES = {
+    'app_group_rules': '''rule_name VARCHAR(32) PRIMARY KEY, group_id BIGINT NOT NULL''',
+    'cash_loan_checks': f'''{APP_KEY}, {REGION}, state VARCHAR(16) NOT NULL,
+        PRIMARY KEY(store,app_id,country,language), INDEX loan_pending(state,store,country,language)''',
     'app_groups': '''id BIGINT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(120) NOT NULL UNIQUE,
         description TEXT NOT NULL, created_at DOUBLE NOT NULL, updated_at DOUBLE NOT NULL,
         revision INT NOT NULL DEFAULT 1''',

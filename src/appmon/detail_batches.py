@@ -17,7 +17,7 @@ def renew_pending_leases(db,jobs,now,lease_seconds):
     return until
 
 
-def work_details(cfg, db, limit, client, *, watchlist=False, managed=False, max_requests=None, due_by=None):
+def work_details(cfg, db, limit, client, *, watchlist=False, managed=False, cash_loans=False, max_requests=None, due_by=None):
     from .monitor import save_result
     counts = dict(processed=0,ok=0,error=0,stale=0)
     if not watchlist:
@@ -36,11 +36,11 @@ def work_details(cfg, db, limit, client, *, watchlist=False, managed=False, max_
         size = min(max(cfg.get('apple_lookup_batch_size',50),cfg.get('google_rpc_batch_size',20)),limit-counts['processed']) if callable(getattr(client,'fetch_many',None)) else 1
         jobs = claim_details(db,cfg['countries'],cfg['language'],cfg['lease_seconds'],size,watchlist,
                              google_limit=cfg.get('google_rpc_batch_size',20),apple_limit=cfg.get('apple_lookup_batch_size',50),due_by=due_by,
-                             batch_window=getattr(client,'batch_window',None))
+                             batch_window=getattr(client,'batch_window',None),cash_loans=cash_loans)
         if not jobs:
             break
         batches += 1
-        logs = [Execution(db,'watchlist' if watchlist else 'pipelines',j['watch_id'] if watchlist else 'pool') for j in jobs]
+        logs = [Execution(db,'watchlist' if watchlist else 'pipelines',j['watch_id'] if watchlist else 'cash_loans' if cash_loans else 'pool') for j in jobs]
         client.lineage_batch_key=jobs[0]['token']
         client.lineage_tasks=len(jobs)
         old_progress, old_guard = getattr(client,'progress',None),getattr(client,'request_guard',None)

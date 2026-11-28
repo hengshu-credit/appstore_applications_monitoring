@@ -184,6 +184,7 @@ const kindLabel = (v) =>
   ({
     first_verified: "首次验证",
     metadata_changed: "资料变更",
+    cash_loan_added: "自动识别加入现金贷分组",
     region_unavailable: listingStates.region_unavailable,
     reappeared: "重新出现",
     keyword_move: "关键词排名变化",
