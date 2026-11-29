@@ -12,7 +12,7 @@ LIST_SUMMARY = "IF(l.payload IS NULL,NULL,JSON_OBJECT("+','.join(
     f"'{key}',l.payload->'$.{key}'" for key in sorted(SQL_FIELDS))+"))"
 
 
-def overview(db,store='all'):
+def overview(db,store='all',*,include_freshness=True):
     scope,args=locales.where(store)
     counts={table:db.execute(f'SELECT count(*) n FROM {table} WHERE {scope}',args).fetchone()['n']
             for table in ('watchlist','keyword_targets','observation_targets','reviews')}
@@ -21,7 +21,7 @@ def overview(db,store='all'):
     counts['unread_alerts']=db.execute('SELECT count(*) n FROM alerts WHERE acknowledged=0 AND '+alert_scope,selected).fetchone()['n']
     events_scope,events_args=locales.where(store,alias='e')
     return {'counts':counts,'at':time.time(),'stores':selected,
-        'freshness':listing_status.counts(db,time.time(),store),
+        'freshness':listing_status.counts(db,time.time(),store) if include_freshness else None,
         'recent_events':db.execute('SELECT e.*,a.name FROM events e LEFT JOIN apps a USING(store,app_id) WHERE '+events_scope+' ORDER BY e.id DESC LIMIT 20',events_args).fetchall(),
         'worker':db.execute("SELECT next_at FROM schedules WHERE name='console-heartbeat'").fetchone(),
         'failures':{table:db.execute(f'SELECT id,store,last_error,failures FROM {table} WHERE failures>0 AND {scope} ORDER BY id DESC LIMIT 20',args).fetchall() for table in ('keyword_targets','observation_targets')}}

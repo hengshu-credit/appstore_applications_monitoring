@@ -195,6 +195,7 @@ const kindLabel = (v) =>
     observation_targets: "榜单、评论与推荐采集",
   })[v] || v;
 let revision = 0;
+let renderedHash;
 const accounts = createAccounts({ esc, toast, onReady: render });
 $("#navigation").innerHTML = navigationMarkup(icon);
 function toast(message) {
@@ -209,6 +210,7 @@ async function api(path, body, method) {
       params = new URLSearchParams(search);
     const scoped = [
       "/overview",
+      "/overview/freshness",
       "/pool",
       "/daily",
       "/watchlist",
@@ -376,7 +378,7 @@ function mount(html, rev, hint) {
 }
 
 async function overview(rev) {
-  const data = await api("/overview");
+  const data = await api("/overview?include_freshness=false");
   const c = data.counts;
   const failures = Object.entries(data.failures).flatMap(([kind, rows]) =>
     rows.map((row) => [
@@ -400,18 +402,7 @@ async function overview(rev) {
           ]),
         ),
         '<a href="#events">全部事件 →</a>',
-      )}${panel("采集异常", failures.length ? table(["类型", "任务 ID", "失败次数", "最近原因"], failures) : empty("暂无采集异常", "已监控任务尚无连续失败记录。"), '<a href="#collection">管理任务 →</a>')}</div><details class="panel overview-coverage"><summary>市场覆盖与新鲜度 <span class="sub">${data.freshness.length} 个地区状态</span></summary>${table(
-        ["商店", "国家 / 语言", "状态", "已观察应用", "最后成功"],
-        data.freshness.map((r) => [
-          esc(r.store === "apple" ? "App Store" : "Google Play"),
-          esc(selectors.countryName(r.country)) +
-            " / " +
-            esc(r.language || "—"),
-          badge(r.state),
-          num(r.count),
-          stamp(r.last_success),
-        ]),
-      )}</details>`,
+      )}${panel("采集异常", failures.length ? table(["类型", "任务 ID", "失败次数", "最近原因"], failures) : empty("暂无采集异常", "已监控任务尚无连续失败记录。"), '<a href="#collection">管理任务 →</a>')}</div><details class="panel overview-coverage"><summary>市场覆盖与新鲜度 <span class="sub"></span></summary><div class="coverage-data"></div></details>`,
       rev,
       data.worker?.next_at
         ? `后台心跳 ${stamp(data.worker.next_at)}`
@@ -419,6 +410,33 @@ async function overview(rev) {
     )
   )
     return;
+  const coverage = $(".overview-coverage");
+  const summaryCount = $("summary .sub", coverage);
+  const coverageBody = $(".coverage-data", coverage);
+  let fetching = false;
+  let freshness = data.freshness;
+  coverage.addEventListener("toggle", async () => {
+    if (!coverage.open || fetching || coverageBody.querySelector("table")) return;
+    fetching = true;
+    coverageBody.textContent = "正在读取市场覆盖…";
+    try {
+      freshness ??= await api("/overview/freshness");
+      if (rev !== revision) return;
+      summaryCount.textContent = freshness.length + " 个地区状态";
+      coverageBody.innerHTML = table(
+        ["商店", "国家 / 语言", "状态", "已观察应用", "最后成功"],
+        freshness.map((r) => [
+          esc(r.store === "apple" ? "App Store" : "Google Play"),
+          esc(selectors.countryName(r.country)) + " / " + esc(r.language || "—"),
+          badge(r.state), num(r.count), stamp(r.last_success),
+        ]),
+      );
+    } catch (error) {
+      if (rev === revision) coverageBody.textContent = error.message + "。重新展开可重试。";
+    } finally {
+      fetching = false;
+    }
+  });
   api("/pool")
     .then((pool) => {
       if (rev !== revision) return;
@@ -676,14 +694,14 @@ async function appDetail(store, id, rev = ++revision, previousProgress = null) {
   $("#global-store").value = store;
   saveMarket();
   const m = { ...market(), store, app_id: id };
-  const data = await api(
-    `/apps/${encodeURIComponent(store)}/${encodeURIComponent(id)}?` +
-      qs({ country: m.country, language: m.language }),
-  );
+  const detailPath = `/apps/${encodeURIComponent(store)}/${encodeURIComponent(id)}?`;
+  const readDetail = (view) => api(detailPath + qs({ country: m.country, language: m.language, view }));
+  const data = await readDetail("profile");
+  if (rev !== revision) return;
   const p = data.listing?.payload || {};
   if (
     !mount(
-      `<div class="panel-heading"><div>${appLink(store, id, p.name || data.app.name, p.icon)}<p class="sub app-detail-meta"><span class="member-store">${storeLogo(store)}<span>${store === "apple" ? "App Store" : "Google Play"}</span></span><span>·</span><span>${esc(m.country.toUpperCase())}</span><span>·</span><span>${esc(m.language)}</span><span>·</span><span class="app-detail-developer" title="${esc(p.developer || "开发者待采集")}">${esc(p.developer || "开发者待采集")}</span></p></div><div class="actions"><button id="collect-app-now">立即采集商店公开信息</button><button id="quick-watch" class="secondary">管理采集配置</button><button class="secondary" id="open-aso-workbench">ASO 工作台</button></div></div><div id="app-collection-progress"></div>${panel("应用明细", await appRows([{ ...data.app, ...p, store, app_id: id }], { scope: m }))}<div class="cards">${metric("商店评分", p.rating, "来自最近一次商店观察")}${metric("评分数", p.ratings, "累计公开评分数量")}${metric("版本快照", data.snapshots.length, "显示最近最多100次变更")}${metric("历史命中过的关键词", data.keywords.coverage.length, "包含当前未命中词；有效覆盖见下方监控")}</div>${appInsights.profile(data, p)}<div id="monitoring-trends"></div><div id="app-market-matrix"></div><div id="app-keyword-markets"></div>${panel("素材与版本历史", '<div id="snapshot-comparison"></div>')}${panel(
+      `<div class="panel-heading"><div>${appLink(store, id, p.name || data.app.name, p.icon)}<p class="sub app-detail-meta"><span class="member-store">${storeLogo(store)}<span>${store === "apple" ? "App Store" : "Google Play"}</span></span><span>·</span><span>${esc(m.country.toUpperCase())}</span><span>·</span><span>${esc(m.language)}</span><span>·</span><span class="app-detail-developer" title="${esc(p.developer || "开发者待采集")}">${esc(p.developer || "开发者待采集")}</span></p></div><div class="actions"><button id="collect-app-now">立即采集商店公开信息</button><button id="quick-watch" class="secondary">管理采集配置</button><button class="secondary" id="open-aso-workbench">ASO 工作台</button></div></div><div id="app-collection-progress"></div>${panel("应用明细", '<div id="detail-app-row" role="status">正在加载应用明细…</div>')}<div class="cards">${metric("商店评分", p.rating, "来自最近一次商店观察")}${metric("评分数", p.ratings, "累计公开评分数量")}${metric("版本快照", data.snapshots.length, "显示最近最多100次变更")}${metric("历史命中过的关键词", data.keywords.coverage.length, "包含当前未命中词；有效覆盖见下方监控")}</div>${appInsights.profile(data, p)}<div id="monitoring-trends"></div><div id="app-market-matrix"></div><div id="app-keyword-markets"></div>${panel("素材与版本历史", '<div id="snapshot-comparison"></div>')}${panel(
         "关键词覆盖",
         table(
           ["关键词", "最近位置", "变化", "数据时间", "状态"],
@@ -695,7 +713,7 @@ async function appDetail(store, id, rev = ++revision, previousProgress = null) {
             badge(r.stale ? "queued" : r.status),
           ]),
         ),
-      )}${appChartRankings(store, data.chart_rankings || [])}${panel("变更时间线", data.events.length ? `<div class="timeline">${data.events.map((r) => `<article><strong>${esc(kindLabel(r.kind))}</strong><div class="sub">${esc(stamp(r.observed_at))}</div><details><summary>查看字段差异</summary>${jsonBlock(JSON.parse(r.changes))}</details></article>`).join("")}</div>` : empty())}${panel("ASO 核查与候选词", '<button id="aso-check" class="secondary">根据已存记录生成建议</button><div id="aso-result" class="spacer"></div>')}`,
+      )}<div id="app-store-rankings"></div>${panel("变更时间线", data.events.length ? `<div class="timeline">${data.events.map((r) => `<article><strong>${esc(kindLabel(r.kind))}</strong><div class="sub">${esc(stamp(r.observed_at))}</div><details><summary>查看字段差异</summary>${jsonBlock(JSON.parse(r.changes))}</details></article>`).join("")}</div>` : empty())}${panel("ASO 核查与候选词", '<button id="aso-check" class="secondary">根据已存记录生成建议</button><div id="aso-result" class="spacer"></div>')}`,
       rev,
       [
         `当前状态 · ${listingStates[data.listing?.state] || "未知"}`,
@@ -720,6 +738,10 @@ async function appDetail(store, id, rev = ++revision, previousProgress = null) {
     ["history", "版本与事件"],
     ["aso", "ASO 核查"],
   ];
+  const rowHost = $("#detail-app-row");
+  appRows([{ ...data.app, ...p, store, app_id: id }], { scope: m })
+    .then((html) => { if (rev === revision) rowHost.innerHTML = html; })
+    .catch((error) => { if (rev === revision) rowHost.textContent = error.message; });
   const panels = new Map();
   const nav = document.createElement("nav");
   nav.className = "detail-section-tabs";
@@ -745,7 +767,6 @@ async function appDetail(store, id, rev = ++revision, previousProgress = null) {
     素材与版本历史: "history",
     变更时间线: "history",
     关键词覆盖: "rankings",
-    榜单表现: "rankings",
     "ASO 核查与候选词": "aso",
   };
   const ids = {
@@ -753,6 +774,7 @@ async function appDetail(store, id, rev = ++revision, previousProgress = null) {
     "monitoring-trends": "performance",
     "app-market-matrix": "markets",
     "app-keyword-markets": "rankings",
+    "app-store-rankings": "rankings",
   };
   for (const el of [...content.children]) {
     const key =
@@ -763,7 +785,23 @@ async function appDetail(store, id, rev = ++revision, previousProgress = null) {
   }
   content.append(nav, wrapper);
   const loaded = new Set();
-  let adView;
+  let adView, rankingsRequest;
+  async function fillRankings(host, title) {
+    if (host.dataset.loading || host.dataset.ready) return;
+    host.dataset.loading = "true";
+    host.innerHTML = panel(title, '<p class="sub">正在读取榜单…</p>');
+    try {
+      const rows = data.chart_rankings ?? (await (rankingsRequest ??= readDetail("rankings"))).chart_rankings;
+      if (rev !== revision) return;
+      host.innerHTML = appChartRankings(store, rows, title);
+      host.dataset.ready = "true";
+    } catch (error) {
+      rankingsRequest = null;
+      if (rev === revision) host.innerHTML = panel(title, esc(error.message) + "。重新打开可重试。");
+    } finally {
+      delete host.dataset.loading;
+    }
+  }
   const showSection = (key) => {
     panels.forEach((el, k) => (el.hidden = k !== key));
     nav
@@ -775,15 +813,18 @@ async function appDetail(store, id, rev = ++revision, previousProgress = null) {
         ),
       );
     if (key === "ads") {
-      adView ??= createAdTracking(panels.get(key), m, appChartRankings(store, data.chart_rankings || [], "商店榜单排名"), {
+      adView ??= createAdTracking(panels.get(key), m, '<div data-ad-store-rankings></div>', {
         api, esc, safeURL, stamp, num, table, panel,
         canCollect: accounts.can("ads", "write") && accounts.can("collection", "write"),
         canConfigure: accounts.can("datasources"),
       });
       adView.show();
+      fillRankings($("[data-ad-store-rankings]", panels.get(key)), "商店榜单排名");
     } else adView?.hide();
+    if (key === "rankings") fillRankings($("#app-store-rankings"), "榜单表现");
     if (!loaded.has(key)) {
       loaded.add(key);
+      if (key === "rankings") loadKeywordMarkets();
       if (key === "performance") appInsights.monitoring(m);
       if (key === "markets")
         researchPages
@@ -799,7 +840,8 @@ async function appDetail(store, id, rev = ++revision, previousProgress = null) {
       const params = new URLSearchParams(query);
       if (key === "profile") params.delete("section");
       else params.set("section", key);
-      history.replaceState(null, "", path + (params.size ? "?" + params : ""));
+      renderedHash = path + (params.size ? "?" + params : "");
+      history.replaceState(null, "", renderedHash);
       showSection(key);
     }
   });
@@ -928,30 +970,33 @@ async function appDetail(store, id, rev = ++revision, previousProgress = null) {
     location.hash =
       "aso/" + encodeURIComponent(store) + "/" + encodeURIComponent(id);
   });
-  Promise.all([
-    api("/discovery/keywords/markets?" + qs({ store, app_id: id })),
-    api("/discovery/reports?" + qs(m)),
-  ])
-    .then(([coverage, reports]) => {
-      if (rev !== revision) return;
-      $("#app-keyword-markets").innerHTML = panel(
-        "关键词市场覆盖",
-        `<p class="sub">${esc(coverage.note)}</p>${table(
-          ["国家", "语言", "已跟踪词", "有效词", "应用覆盖词", "Top10"],
-          coverage.items.map((r) => [
-            esc(r.country),
-            esc(r.language),
-            r.tracked,
-            r.fresh,
-            r.covered,
-            r.top10,
-          ]),
-        )}<p class="sub">当前市场已导入第三方报告 ${reports.length} 份。报告词表与以上实采覆盖独立展示。</p><a class="button secondary" href="#keywords">进入关键词中心查看报告与词库</a>`,
-      );
-    })
-    .catch((e) => {
-      if (rev === revision) $("#app-keyword-markets").textContent = e.message;
-    });
+  function loadKeywordMarkets() {
+    Promise.all([
+      api("/discovery/keywords/markets?" + qs({ store, app_id: id })),
+      api("/discovery/reports?" + qs(m)),
+    ])
+      .then(([coverage, reports]) => {
+        if (rev !== revision) return;
+        $("#app-keyword-markets").innerHTML = panel(
+          "关键词市场覆盖",
+          `<p class="sub">${esc(coverage.note)}</p>${table(
+            ["国家", "语言", "已跟踪词", "有效词", "应用覆盖词", "Top10"],
+            coverage.items.map((r) => [
+              esc(r.country),
+              esc(r.language),
+              r.tracked,
+              r.fresh,
+              r.covered,
+              r.top10,
+            ]),
+          )}<p class="sub">当前市场已导入第三方报告 ${reports.length} 份。报告词表与以上实采覆盖独立展示。</p><a class="button secondary" href="#keywords">进入关键词中心查看报告与词库</a>`,
+        );
+      })
+      .catch((e) => {
+        loaded.delete("rankings");
+        if (rev === revision) $("#app-keyword-markets").textContent = e.message;
+      });
+  }
   const selectPair = mountSnapshotComparison($("#snapshot-comparison"), data, {
     esc, stamp, snapshotMedia: appInsights.snapshotMedia,
   });
@@ -1908,14 +1953,15 @@ const routes = {
     toast,
   }),
 };
-async function render() {
+async function render({ sessionVerified = false } = {}) {
   if (!accounts.user) return;
+  renderedHash = location.hash;
   const rev = ++revision;
   const requestedPage = (location.hash.slice(1) || "overview").split("?")[0];
   updateWorkspace(document, requestedPage, accounts.can);
   mount('<div class="empty">正在加载观察记录…</div>', rev);
   try {
-    await accounts.refresh();
+    if (!sessionVerified) await accounts.refresh();
   } catch {
     if (rev === revision) accounts.show();
     return;
@@ -1981,6 +2027,7 @@ async function render() {
       saveMarket();
     }
     await selectors.ready();
+    if (rev !== revision) return;
     selectors.syncCountry();
     if (
       workspace.scope === "market" &&
@@ -2123,7 +2170,9 @@ document.addEventListener(
   },
   true,
 );
-window.addEventListener("hashchange", render);
+window.addEventListener("hashchange", () => {
+  if (location.hash !== renderedHash) render();
+});
 accounts.start().then((ready) => {
-  if (ready) render();
+  if (ready) render({ sessionVerified: true });
 });

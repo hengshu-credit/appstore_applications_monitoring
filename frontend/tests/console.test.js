@@ -720,6 +720,47 @@ test("keyword country overview failures are retryable and late responses cannot 
   }
 });
 
+test("app profile renders while enrichment is pending and loads rankings on first use", async () => {
+  let finishRows;
+  const rows = new Promise((resolve) => { finishRows = resolve; });
+  const { chart_rankings: _, ...profile } = emptyApp;
+  const chart_rankings = [{ name: "免费榜", position: 7, status: "observed" }];
+  const { window, calls } = await setup((path) => {
+    if (path.startsWith("/api/apps/apple/123?"))
+      return path.includes("view=rankings") ? { chart_rankings } : profile;
+    if (path === "/api/apps/detail-rows") return rows;
+    if (path.startsWith("/api/discovery/keywords/markets?")) return { items: [], note: "" };
+    if (path.startsWith("/api/discovery/reports?")) return [];
+  });
+  const count = (fragment) => calls.filter((c) => c.path.includes(fragment)).length;
+  try {
+    const doc = window.document;
+    assert.equal(count("/api/auth/me"), 1);
+    window.location.hash = "app/apple/123";
+    await tick();
+    assert.ok(doc.querySelector("#app-profile-layout"));
+    assert.equal(count("view=profile"), 1);
+    assert.equal(count("view=rankings"), 0);
+    assert.equal(count("/api/discovery/keywords/markets?"), 0);
+    doc.querySelector("#detail-tab-rankings").click();
+    await tick();
+    assert.match(doc.querySelector("#app-store-rankings table").textContent, /免费榜/);
+    doc.querySelector("#detail-tab-profile").click();
+    doc.querySelector("#detail-tab-rankings").click();
+    assert.equal(count("view=rankings"), 1, calls.map((c) => c.path).join("\n"));
+    assert.equal(count("/api/discovery/keywords/markets?"), 1);
+    window.location.hash = "overview";
+    await tick();
+    finishRows({ items: [] });
+    await tick();
+    assert.equal(doc.querySelector("#detail-app-row"), null);
+    assert.ok(doc.querySelector(".overview-metrics"));
+  } finally {
+    finishRows({ items: [] });
+    await window.happyDOM.close();
+  }
+});
+
 test("app country changes keep app identity while store changes leave cross-store IDs behind", async () => {
   const { window, calls } = await setup((path) => {
     if (path.startsWith("/api/apps/apple/123?")) return emptyApp;

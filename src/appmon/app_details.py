@@ -14,10 +14,13 @@ def rows(db, cfg, targets, days=30):
     if not targets:
         return {'items':[], 'days':days}
     markets=[intelligence.market(target) for target in targets]
-    # A parameterized in-memory relation; never creates group memberships or tasks.
+    # Match the indexed market keys. Implicit utf8mb4 conversion makes OceanBase
+    # scan apps, listings and jobs even for a single requested identifier.
     relation="""JSON_TABLE(%s, '$[*]' COLUMNS (
-        id FOR ORDINALITY, store VARCHAR(16) PATH '$.store', app_id VARCHAR(255) PATH '$.app_id',
-        country VARCHAR(8) PATH '$.country', language VARCHAR(32) PATH '$.language'))"""
+        id FOR ORDINALITY, store VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin PATH '$.store',
+        app_id VARCHAR(512) CHARACTER SET ascii COLLATE ascii_bin PATH '$.app_id',
+        country CHAR(2) CHARACTER SET ascii COLLATE ascii_bin PATH '$.country',
+        language VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin PATH '$.language'))"""
     args=(dump(markets),)
     result=db.execute(f'''SELECT m.*,a.name,a.category,JSON_OBJECT('name',l.payload->'$.name','rating',l.payload->'$.rating',
         'ratings',l.payload->'$.ratings','installs',l.payload->'$.installs') summary,{CURRENT_STATE} state,l.last_success,

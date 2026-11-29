@@ -138,7 +138,7 @@ export function createAccounts({ esc, onReady, toast }) {
           dialog.close();
           document.body.classList.remove("account-locked");
           applyNavigation();
-          await onReady();
+          await onReady({ sessionVerified: true });
         } else {
           config = await request("/config");
           showCode(result, () => show("login"));
@@ -168,7 +168,7 @@ export function createAccounts({ esc, onReady, toast }) {
       if (!dialog.open) dialog.showModal();
       dialog.querySelector("button").onclick = async () => {
         dialog.close();
-        if (await start()) onReady();
+        if (await start()) onReady({ sessionVerified: true });
       };
       return false;
     }

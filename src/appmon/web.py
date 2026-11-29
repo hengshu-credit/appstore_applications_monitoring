@@ -33,6 +33,7 @@ from . import app_groups
 from . import listing_status
 from .stores import FetchError
 from datetime import date, datetime, timezone
+from typing import Literal
 from . import keywords, intelligence as intel, analytics, alerts, exports
 
 
@@ -150,8 +151,12 @@ def create_app(cfg):
         return app.openapi()
 
     @api.get("/overview")
-    def overview(store:str="all",db=DB):
-        return scoped_views.overview(db,store)
+    def overview(store:str="all",include_freshness:bool=True,db=DB):
+        return scoped_views.overview(db,store,include_freshness=include_freshness)
+
+    @api.get("/overview/freshness")
+    def overview_freshness(store:str="all",db=DB):
+        return listing_status.counts(db,time.time(),store)
 
     @api.get("/pool")
     def pool(store:str="all",db=DB):
@@ -265,7 +270,8 @@ def create_app(cfg):
         return app_metrics.report(db,dict(store=store,app_id=app_id,country=country,language=language,days=days))
 
     @api.get("/apps/{store}/{app_id}")
-    def app_detail(store: str, app_id: str, country: str = "us", language: str = "en", db=DB):
+    def app_detail(store: str, app_id: str, country: str = "us", language: str = "en",
+                   view: Literal["full", "profile", "rankings"] = "full", db=DB):
         normalized=intel.market(dict(store=store, app_id=app_id, country=country, language=language))
         country,language=normalized['country'],normalized['language']
         base = db.execute("SELECT * FROM apps WHERE store=%s AND app_id=%s", (store, app_id)).fetchone()
@@ -273,13 +279,19 @@ def create_app(cfg):
             raise HTTPException(404, "应用尚未进入应用池")
         base['category_id'] = catalog.category_id(store, base['category'])
         base['category_name'] = catalog.BY_ID[store].get(base['category_id'], {}).get('name')
+        rankings = {}
+        if view != "profile":
+            categories = [''] + ([base['category_id']] if base['category_id'] else [])
+            rankings["chart_rankings"] = charts.app_rankings(db,store,app_id,country,language,categories)
+        if view == "rankings":
+            return rankings
         key = (store, app_id, country, language)
         listing = listing_status.listing(db,key)
         snapshots = db.execute("SELECT * FROM snapshots WHERE store=%s AND app_id=%s AND country=%s AND language=%s ORDER BY id DESC LIMIT 100", key).fetchall()
         for row in [*snapshots, *([listing] if listing else [])]:
             row["payload"] = json.loads(row["payload"]) if row["payload"] else None
         return {"app": base, "listing": listing, "snapshots": snapshots,
-                "chart_rankings":charts.app_rankings(db,store,app_id,country,language,['']+([base['category_id']] if base['category_id'] else [])),
+                **rankings,
                 "collection_request":app_collection.latest(db,dict(store=store,app_id=app_id,country=country,language=language)),
                 "events": db.execute("SELECT * FROM events WHERE store=%s AND app_id=%s AND country=%s AND language=%s ORDER BY id DESC LIMIT 100", key).fetchall(),
                 "keywords": keywords.app_coverage(db, store, app_id, country, language),
