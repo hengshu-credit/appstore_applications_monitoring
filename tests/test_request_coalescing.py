@@ -14,6 +14,34 @@ from appmon.db import connect
 
 
 class RpcCoalescingTest(unittest.TestCase):
+    def test_keyword_service_uses_its_configured_consumer_and_transport_counts(self):
+        from appmon.config import load
+        from appmon.dispatcher import worker
+        from pathlib import Path
+        cfg=load(Path(__file__).parents[1]/'config.toml')
+        for role,consumers,transports in [('keywords',4,4),('console',2,1)]:
+            with self.subTest(role=role), patch('appmon.dispatcher._worker_loop') as loop:
+                worker(cfg,role)
+                self.assertEqual(loop.call_count,consumers)
+                self.assertEqual(len(loop.call_args.args[0]['_rpc_coalescer'].threads),transports)
+
+    def test_separate_markets_can_have_requests_in_flight_together(self):
+        broker=RpcCoalescer(capacity=1,workers=2)
+        clients=[Client({'_rpc_coalescer':broker},None) for _ in range(2)]
+        overlap=threading.Barrier(2,timeout=5)
+        def send(leader,market,calls):
+            overlap.wait()
+            return [market['country']],b''
+        def collect(pair):
+            client,country=pair
+            return rpc_many(client,{'country':country,'language':'en'},[('lGYRle',['loan'])])[0]
+        try:
+            with patch.object(broker,'_send',side_effect=send), ThreadPoolExecutor(2) as pool:
+                self.assertEqual(list(pool.map(collect,zip(clients,['us','gb']))),[['us'],['gb']])
+        finally:
+            broker.close()
+            for client in clients:client.session.close()
+
     def test_apple_detail_and_icon_demands_share_lookup_but_ambiguous_missing_retries_alone(self):
         broker=LookupCoalescer(wait_seconds=0.1)
         clients=[Client({'_lookup_coalescer':broker},None) for _ in range(2)]
@@ -35,7 +63,7 @@ class RpcCoalescingTest(unittest.TestCase):
             for client in clients:client.session.close()
 
     def run_calls(self, specs, capacities=None):
-        broker=RpcCoalescer(capacity=max(capacities) if capacities else 20,wait_seconds=0.1);sent=[];clients=[]
+        broker=RpcCoalescer(capacity=max(capacities) if capacities else 20,wait_seconds=0.1,workers=2);sent=[];clients=[]
         def send(client,store,method,url,**kwargs):
             calls=json.loads(kwargs['data']['f.req'])[0];sent.append((kwargs['params'],calls))
             frames=[['wrb.fr',rpc,json.dumps([json.loads(payload)]),None,None,None,index] for rpc,payload,_,index in reversed(calls)]

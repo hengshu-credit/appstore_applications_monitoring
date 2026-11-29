@@ -22,10 +22,12 @@ cooldown_seconds = 900
 batch_size = 200
 # Same-country/language Apple detail IDs per HTTP lookup (1 disables batching).
 apple_lookup_batch_size = 200
-# Same-market Google detail/search/chart/review calls per HTTP request.
+# Same-market Google RPC calls per HTTP request (keyword searches use their own size).
 google_rpc_batch_size = 50
-# Each console/keywords service runs two consumers sharing the DB-coordinated limits.
+keyword_batch_size = 150
+# Consumers share the dispatch queues and DB-coordinated request limits.
 collector_concurrency = 2
+keyword_collector_concurrency = 4
 # Give nine of ten dispatch opportunities to focused/detail/chart/keyword lanes.
 collection_priority_mode = "focus"
 # Logical fan-out per shared icon / ASO response, independent of upstream RPC size.

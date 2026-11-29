@@ -5,6 +5,7 @@ from urllib.parse import urlsplit
 
 from . import cash_loans, collection_tasks, collection_limits, dispatcher, pipelines
 from .task_logs import emit
+from .batch_limits import keyword_batch_size
 
 log = logging.getLogger(__name__)
 KINDS = dict(details='应用详情',keywords='关键词排名',chart='分类榜单',reviews='用户评论',
@@ -257,6 +258,7 @@ def report(db,cfg,store='all',hours=24):
         node('q:'+kind,label,1,kind=kind,value=total,unit='共享目标',states=states,eligible=eligible,
              note='当前队列快照；同一目标可被多个计划复用',link=link)
         batch=cfg.get('apple_lookup_batch_size',50) if kind in ('details','pool','cash_loans') else cfg.get('google_rpc_batch_size',20)
+        if kind=='keywords':batch=1 if store=='apple' else keyword_batch_size(cfg)
         if kind in ('featured','screenshots'):batch=1
         if kind in SOURCE_KINDS or kind=='icons':batch=cfg.get('collection_batch_size',2000)
         if kind=='ad_apple' or kind in ad_channels.SOCIAL:batch=1
@@ -282,7 +284,8 @@ def report(db,cfg,store='all',hours=24):
         for lane,source in interactions:
             if lane==kind:by_source.setdefault(source,0)
         for source,count in by_source.items():edge('d:'+kind,'s:'+source,kind,claims.get(kind) if source=='aso_file' else interactions.get((kind,source)),'次文件处理' if source=='aso_file' else '次 HTTP',tasks=count)
-    for s,source,label,capacity in [('google','google','Google 联合批次',cfg.get('google_rpc_batch_size',20)),('apple','lookup','Apple 联合详情',cfg.get('apple_lookup_batch_size',50))]:
+    google_capacity=max(cfg.get('google_rpc_batch_size',20),keyword_batch_size(cfg))
+    for s,source,label,capacity in [('google','google','Google 联合批次',google_capacity),('apple','lookup','Apple 联合详情',cfg.get('apple_lookup_batch_size',50))]:
         if mixed[s] or ('mixed_'+s,source) in interactions:
             node('d:mixed_'+s,label,2,value=sum(mixed[s].values()),unit='已消费任务',batch_limit=capacity,
                  note='同国家、语言和请求身份的兼容任务合并；逻辑任务数量与实际 HTTP 分开计数',link='#collection')

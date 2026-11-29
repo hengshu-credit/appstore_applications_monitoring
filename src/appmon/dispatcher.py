@@ -145,7 +145,7 @@ def run_batch(db, cfg, lane, due_by=None):
     from .app_permissions import PermissionClient
     client = (PermissionClient if lane=='permissions' else KeywordClient if lane=='keywords' else ObservationClient if lane in ('chart','reviews','featured') else Client)(cfg,db)
     client.lineage_lane = lane
-    size = cfg.get('google_rpc_batch_size',20)
+    size = client.cfg.get('google_rpc_batch_size',20)
     try:
         if lane=='screenshots':
             from .app_media import work
@@ -194,12 +194,15 @@ def dispatch_once(db, cfg, worker_id):
 def worker(cfg, role='collector'):
     from threading import Thread, Event
     from .rpc_coalescer import RpcCoalescer, LookupCoalescer
-    coalescer=RpcCoalescer(GOOGLE_RPC_MAX)
+    concurrency=cfg.get('collector_concurrency',2)
+    if role=='keywords':
+        concurrency=cfg.get('keyword_collector_concurrency',concurrency)
+    coalescer=RpcCoalescer(GOOGLE_RPC_MAX,workers=concurrency if role=='keywords' else 1)
     lookup=LookupCoalescer(APPLE_DETAIL_MAX)
     stop=Event()
     runtime=cfg | {'_batch_window':BatchWindow(),'_rpc_coalescer':coalescer,'_lookup_coalescer':lookup}
     threads=[Thread(target=_worker_loop,args=(runtime,role,stop),name=f'{role}-{i+1}',daemon=True)
-             for i in range(cfg.get('collector_concurrency',2))]
+             for i in range(concurrency)]
     try:
         for thread in threads:thread.start()
         for thread in threads:thread.join()

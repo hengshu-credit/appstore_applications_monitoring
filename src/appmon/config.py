@@ -4,7 +4,7 @@ import os
 import math
 import tomllib
 from dotenv import load_dotenv
-from .batch_limits import APPLE_DETAIL_MAX,GOOGLE_RPC_MAX
+from .batch_limits import APPLE_DETAIL_MAX,GOOGLE_RPC_MAX,KEYWORD_BATCH_MAX,keyword_batch_size
 
 
 def load(path="config.toml"):
@@ -24,14 +24,18 @@ def load(path="config.toml"):
     if cfg.get('media_scope','all') not in ('all','groups_and_current_charts'):
         raise ValueError('Invalid media_scope')
     cfg.setdefault('collector_concurrency',2)
+    cfg.setdefault('keyword_collector_concurrency',cfg['collector_concurrency'])
     cfg.setdefault('collection_priority_mode','balanced')
     if cfg['collection_priority_mode'] not in ('balanced','focus'):raise ValueError('Invalid collection_priority_mode')
     cfg.setdefault('collection_batch_size',2000)
-    for key,low,high in [('collector_concurrency',1,8),('collection_batch_size',50,2000)]:
+    for key,low,high in [('collector_concurrency',1,8),('keyword_collector_concurrency',1,8),('collection_batch_size',50,2000)]:
         if type(cfg[key]) is not int or not low<=cfg[key]<=high:
             raise ValueError(f'{key} must be an integer from {low} to {high}')
     if type(cfg['google_rpc_batch_size']) is not int or not 1<=cfg['google_rpc_batch_size']<=GOOGLE_RPC_MAX:
         raise ValueError(f'google_rpc_batch_size must be an integer from 1 to {GOOGLE_RPC_MAX}')
+    cfg.setdefault('keyword_batch_size',keyword_batch_size(cfg))
+    if type(cfg['keyword_batch_size']) is not int or not 1<=cfg['keyword_batch_size']<=KEYWORD_BATCH_MAX:
+        raise ValueError(f'keyword_batch_size must be an integer from 1 to {KEYWORD_BATCH_MAX}')
     cfg.setdefault('apple_lookup_batch_size', 200)
     if type(cfg['apple_lookup_batch_size']) is not int or not 1<=cfg['apple_lookup_batch_size']<=APPLE_DETAIL_MAX:
         raise ValueError(f'apple_lookup_batch_size must be an integer from 1 to {APPLE_DETAIL_MAX}')

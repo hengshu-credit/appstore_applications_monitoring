@@ -4,8 +4,16 @@ import time
 
 APPLE_DETAIL_MAX = 210
 GOOGLE_RPC_MAX = 3000
+KEYWORD_BATCH_MAX = 200
 GOOGLE_RESPONSE_MAX_BYTES = 64 * 1024 * 1024
 GOOGLE_RESPONSE_SECONDS = 60
+
+
+def keyword_batch_size(cfg):
+    # Older configs used the shared RPC setting with a 100-target claim ceiling.
+    if 'keyword_batch_size' in cfg:
+        return cfg['keyword_batch_size']
+    return min(100,cfg.get('google_rpc_batch_size',50))
 
 
 def window_key(market, methods):

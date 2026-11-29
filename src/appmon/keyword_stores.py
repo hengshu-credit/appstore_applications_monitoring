@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from importlib.resources import files
 
 from .ingest import valid_id
+from .batch_limits import keyword_batch_size
 from .stores import Client, FetchError
 
 PARSER_VERSION = "serp-v1"
@@ -161,6 +162,9 @@ def parse_apple_web(text, country):
 
 
 class KeywordClient(Client):
+    def __init__(self,cfg,db):
+        super().__init__(cfg | {'google_rpc_batch_size':keyword_batch_size(cfg)},db)
+
     def search_many(self, targets):
         from .google_rpc import same_market, template, rpc_many
         same_market(targets)

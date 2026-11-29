@@ -2,7 +2,7 @@
 import threading
 import time
 import weakref
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from concurrent.futures import Future
 from .db import dump
 from .batch_limits import window_key
@@ -18,20 +18,23 @@ class Submission:
     calls: list
     keys: frozenset
     future: Future
+    submitted: float = field(default_factory=time.monotonic)
 
 
 class RpcCoalescer:
     lineage_lane='mixed_google'
     store='google'
     capacity_key='google_rpc_batch_size'
-    def __init__(self, capacity=20, wait_seconds=0.2):
+    def __init__(self, capacity=20, wait_seconds=0.2, *, workers=1):
+        if workers < 1:raise ValueError('At least one transport worker is required')
         self.capacity, self.wait_seconds = capacity, wait_seconds
         self.condition = threading.Condition()
         self.pending = []
         self.closed = False
         self.seen = weakref.WeakKeyDictionary()
-        self.thread = threading.Thread(target=self._run, name='google-rpc-transport', daemon=True)
-        self.thread.start()
+        self.threads = [threading.Thread(target=self._run, name=f'{self.store}-transport-{i+1}', daemon=True)
+                        for i in range(workers)]
+        for thread in self.threads:thread.start()
 
     def submit(self, client, market, calls):
         # Only this exact public RPC protocol is coalesced. Country and language
@@ -50,22 +53,21 @@ class RpcCoalescer:
         with self.condition:
             if self.closed: raise FetchError('RPC consumer stopped',60)
             self.pending.append(Submission(scope,capacity,client,dict(market),calls,keys,future))
-            self.condition.notify()
+            self.condition.notify_all()
         return future.result()
 
     def close(self):
         with self.condition:
             self.closed = True
             self.condition.notify_all()
-        self.thread.join()
+        for thread in self.threads:thread.join()
 
     def _take(self):
         with self.condition:
-            while not self.pending and not self.closed:
-                self.condition.wait()
-            if not self.pending: return []
-            deadline = time.monotonic() + self.wait_seconds
             while True:
+                while not self.pending and not self.closed:
+                    self.condition.wait()
+                if not self.pending: return []
                 first = self.pending[0]
                 group,unique,ceiling = [first], set(first.keys), first.capacity
                 for entry in self.pending[1:]:
@@ -76,7 +78,7 @@ class RpcCoalescer:
                         group.append(entry)
                         unique.update(entry.keys)
                         ceiling = common
-                remaining = deadline-time.monotonic()
+                remaining = first.submitted+self.wait_seconds-time.monotonic()
                 if self.closed or len(unique)>=ceiling or remaining<=0:
                     for entry in group:self.pending.remove(entry)
                     return group

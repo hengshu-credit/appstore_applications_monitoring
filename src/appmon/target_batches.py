@@ -3,6 +3,7 @@ import time
 import uuid
 from .collection_limits import blocked, cooling_stores, store_filter
 from .ingest import disk_check
+from .batch_limits import KEYWORD_BATCH_MAX,keyword_batch_size
 from .stores import FetchError,CollectionDeferred
 from .task_logs import Execution, BatchProgress,start_batch,INSERT_LOG
 from .collection_batch import can_batch, retry_condition, NETWORK_ERRORS, persist_batch, batch_due_limit, RECOVERY_DUE_MAX
@@ -59,7 +60,7 @@ def claim_targets(db, table, lease_seconds, size, kind=None, *, on_claim=None, d
             retry_filter='1=1' if same_protocol else retry_condition()
             extras=[' AND failures>0',' AND failures=0'] if retry else [' AND failures=0 AND due>0',' AND due<=0'] if mode=='scheduled' else ['']
             for failed in extras:
-                remaining=min(size,100)-len(rows)
+                remaining=min(size,KEYWORD_BATCH_MAX if table=='keyword_targets' else 100)-len(rows)
                 if not remaining:break
                 source=table+' FORCE INDEX (target_retry)' if failed==' AND failures>0' else table
                 rows+=list(db.claim(f'''SELECT {columns} FROM {source} WHERE enabled=1 AND due<=%s AND lease_until<=%s
@@ -94,6 +95,7 @@ def claim_targets(db, table, lease_seconds, size, kind=None, *, on_claim=None, d
 
 def work_targets(cfg, db, limit, client, *, table, resource, single, multiple, save, max_batches=None, kind=None, due_by=None):
     counts=dict(processed=0,ok=0,error=0,stale=0)
+    batch_size=keyword_batch_size(cfg) if table=='keyword_targets' else cfg.get('google_rpc_batch_size',20)
     batches = 0
     while counts['processed']<limit and (max_batches is None or batches<max_batches):
         if blocked(db,cfg):
@@ -104,7 +106,7 @@ def work_targets(cfg, db, limit, client, *, table, resource, single, multiple, s
             logs.extend(Execution(db,resource,row['id']) for row in rows)
             # Publish lease and start events together before any network request.
             start_batch(logs,[f"开始采集：{row['store']} / {row['country']} / {row['language']}；本批 {len(rows)} 个目标" for row in rows],transaction=False)
-        rows=claim_targets(db,table,max(cfg['lease_seconds'],900),min(cfg.get('google_rpc_batch_size',20),limit-counts['processed']),kind,on_claim=started,due_by=due_by,
+        rows=claim_targets(db,table,max(cfg['lease_seconds'],900),min(batch_size,limit-counts['processed']),kind,on_claim=started,due_by=due_by,
                            batch_window=getattr(client,'batch_window',None))
         if not rows:
             break
@@ -134,33 +136,38 @@ def work_targets(cfg, db, limit, client, *, table, resource, single, multiple, s
             except (FetchError,ValueError,TypeError,KeyError,IndexError) as exc:
                 results=[exc if isinstance(exc,FetchError) else FetchError('批次解析失败：'+type(exc).__name__)]*len(rows)
             batch_cfg=cfg | {'_batch_raw_refs':{}}
-            before_counts=counts.copy()
-            app_keys=[]
-            for row,result in zip(rows,results):
-                entries=getattr(result,'apps',None) or getattr(result,'items',None)
-                if isinstance(entries,(list,tuple)):
-                    app_keys.extend((row['store'],str(item['app_id'])) for item in entries if isinstance(item,dict) and item.get('app_id'))
-            def save_results(writer):
-                events=[]
-                counts.clear();counts.update(before_counts)
-                for row,result,task_log in zip(rows,results,logs):
-                    if isinstance(result,CollectionDeferred):
-                        from .collection_batch import defer
-                        accepted=defer(writer,table,row,result)
-                        task_log.write('deferred' if accepted else 'stale',str(result),events=events)
-                        counts['processed']+=1;counts['deferred']=counts.get('deferred',0)+int(bool(accepted))
-                        counts['stale']+=int(not accepted)
-                        continue
-                    error=result if isinstance(result,FetchError) else None
-                    accepted=save(writer,batch_cfg,row,error=error) if error else save(writer,batch_cfg,row,result=result)
-                    outcome='error' if error else getattr(result,'outcome','ok')
-                    from .pagination import completion_note
-                    task_log.finish(outcome,accepted,completion_note(result) or '按目标独立保存，保留原采集深度与周期',error=error,events=events)
-                    counts['processed']+=1
-                    key=outcome if accepted else 'stale'
-                    counts[key]=counts.get(key,0)+1
-                writer.executemany(INSERT_LOG,events)
-            persist_batch(db,save_results,app_keys)
+            entries=list(zip(rows,results,logs))
+            # A keyword can return 200 ranks. Bound DB transactions independently of the RPC size.
+            commit_size=50 if table=='keyword_targets' else len(entries)
+            for offset in range(0,len(entries),commit_size):
+                portion=entries[offset:offset+commit_size]
+                before_counts=counts.copy()
+                app_keys=[]
+                for row,result,_ in portion:
+                    items=getattr(result,'apps',None) or getattr(result,'items',None)
+                    if isinstance(items,(list,tuple)):
+                        app_keys.extend((row['store'],str(item['app_id'])) for item in items if isinstance(item,dict) and item.get('app_id'))
+                def save_results(writer):
+                    events=[]
+                    counts.clear();counts.update(before_counts)
+                    for row,result,task_log in portion:
+                        if isinstance(result,CollectionDeferred):
+                            from .collection_batch import defer
+                            accepted=defer(writer,table,row,result)
+                            task_log.write('deferred' if accepted else 'stale',str(result),events=events)
+                            counts['processed']+=1;counts['deferred']=counts.get('deferred',0)+int(bool(accepted))
+                            counts['stale']+=int(not accepted)
+                            continue
+                        error=result if isinstance(result,FetchError) else None
+                        accepted=save(writer,batch_cfg,row,error=error) if error else save(writer,batch_cfg,row,result=result)
+                        outcome='error' if error else getattr(result,'outcome','ok')
+                        from .pagination import completion_note
+                        task_log.finish(outcome,accepted,completion_note(result) or '按目标独立保存，保留原采集深度与周期',error=error,events=events)
+                        counts['processed']+=1
+                        key=outcome if accepted else 'stale'
+                        counts[key]=counts.get(key,0)+1
+                    writer.executemany(INSERT_LOG,events)
+                persist_batch(db,save_results,app_keys)
             if (any(isinstance(r,FetchError) and r.retry_after>=300 for r in results)
                     and rows[0]['store'] not in cooling_stores(db,time.time())):
                 break
