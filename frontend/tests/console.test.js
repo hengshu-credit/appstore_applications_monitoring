@@ -2516,6 +2516,7 @@ test("global chart links retain storefront, category and time and open a richer 
           !detailQuery.get("offset") || detailQuery.get("offset") === "0",
         base_returned_count: 100,
         latest_success: { observed_at: 10, source: "fixture" },
+        sample: { requested_depth: 250, ordered_ids_sha256: "a".repeat(64), same_order_countries: ["us", "gb"] },
         metadata_note: "资料独立观察",
       };
     }
@@ -2553,6 +2554,9 @@ test("global chart links retain storefront, category and time and open a richer 
       /Developer/,
     );
     assert.match(window.document.querySelector("#content").textContent, /JPY/);
+    assert.match(window.document.querySelector("#content").textContent, /实际请求深度 250/);
+    assert.match(window.document.querySelector("#content").textContent, /另有 2 个国家或地区/);
+    assert.equal(window.document.querySelector(".chart-sample-digest code").textContent, "a".repeat(64));
     window.document.querySelector("#chart-detail-next").click();
     await tick();
     assert.ok(

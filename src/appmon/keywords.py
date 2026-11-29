@@ -6,12 +6,13 @@ import time
 import unicodedata
 import uuid
 
-from .collection_batch import target_settings_update
+from .collection_batch import defer_single, target_settings_update
+from .collection_limits import store_filter
 from .db import add_apps
 from .ingest import disk_check
 from .keyword_stores import APPLE_MARKETS, PARSER_VERSION, SOURCES, KeywordClient, ordered_apps
 from .monitor import raw_save
-from .stores import FetchError
+from .stores import CollectionDeferred, FetchError
 from .locales import validate_market
 
 log = logging.getLogger(__name__)
@@ -58,7 +59,7 @@ def claim_target(db, lease_seconds, now=None, target_id=None, refresh=False):
     now = time.time() if now is None else now
     if refresh and target_id is None:
         raise ValueError("Immediate refresh requires one target ID")
-    where, args = "enabled=1 AND lease_until<=%s", [now]
+    where, args = "enabled=1 AND lease_until<=%s"+store_filter(db,now), [now]
     if not refresh:
         where += " AND due<=%s"
         args.append(now)
@@ -150,6 +151,9 @@ def work_keywords(cfg, db, limit=200, client=None, target_id=None, refresh=False
             failure = None
             try:
                 result = client.search(target)
+            except CollectionDeferred as exc:
+                defer_single(db,'keyword_targets',target,exc,task_log,counts)
+                continue
             except FetchError as exc:
                 failure = exc
                 accepted = save_search(db, cfg, target, error=exc)

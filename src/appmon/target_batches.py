@@ -1,7 +1,7 @@
 """Market-scoped RPC batches with independent target leases and observations."""
 import time
 import uuid
-from .collection_limits import blocked
+from .collection_limits import blocked, cooling_stores, store_filter
 from .ingest import disk_check
 from .stores import FetchError,CollectionDeferred
 from .task_logs import Execution, BatchProgress,start_batch,INSERT_LOG
@@ -14,7 +14,7 @@ def claim_targets(db, table, lease_seconds, size, kind=None, *, on_claim=None, d
     now=time.time()
     due_by = now if due_by is None else due_by
     columns = "*,'en' language" if table=='app_permission_targets' else '*'
-    extra = ' AND kind=%s' if kind is not None else ''
+    extra = (' AND kind=%s' if kind is not None else '') + store_filter(db,now)
     extra_args = (kind,) if kind is not None else ()
     if kind is not None and (table!='observation_targets' or kind not in ('chart','reviews','featured')):
         raise ValueError('Unknown observation kind')
@@ -34,6 +34,12 @@ def claim_targets(db, table, lease_seconds, size, kind=None, *, on_claim=None, d
         elif mode=='scheduled':
             first=db.claim(f'''SELECT {columns} FROM {table} WHERE enabled=1 AND due<=%s AND lease_until<=%s
                 AND failures=0 AND due>0 {extra} ORDER BY due,id LIMIT 1 FOR UPDATE SKIP LOCKED''',(due_by,now,*extra_args)).fetchone()
+        if not first and kind=='chart' and mode=='fresh' and due_by>=0:
+            # Give routine overall/finance boards first access to the daily budget.
+            # Explicit requests and the scheduled/retry turns retain their order.
+            first=db.claim(f'''SELECT {columns} FROM {table} WHERE enabled=1 AND due<=%s AND lease_until<=%s
+                AND (due<0 OR category IN ('','APPLICATION','6015','FINANCE')) {extra}
+                ORDER BY due,id LIMIT 1 FOR UPDATE SKIP LOCKED''',(due_by,now,*extra_args)).fetchone()
         if not first:
             retry=False;mode='fresh'
             first=db.claim(f'''SELECT {columns} FROM {table} WHERE enabled=1 AND due<=%s AND lease_until<=%s
@@ -147,14 +153,16 @@ def work_targets(cfg, db, limit, client, *, table, resource, single, multiple, s
                         continue
                     error=result if isinstance(result,FetchError) else None
                     accepted=save(writer,batch_cfg,row,error=error) if error else save(writer,batch_cfg,row,result=result)
-                    outcome='error' if error else 'ok'
+                    outcome='error' if error else getattr(result,'outcome','ok')
                     from .pagination import completion_note
                     task_log.finish(outcome,accepted,completion_note(result) or '按目标独立保存，保留原采集深度与周期',error=error,events=events)
                     counts['processed']+=1
-                    counts[outcome if accepted else 'stale']+=1
+                    key=outcome if accepted else 'stale'
+                    counts[key]=counts.get(key,0)+1
                 writer.executemany(INSERT_LOG,events)
             persist_batch(db,save_results,app_keys)
-            if any(isinstance(r,FetchError) and r.retry_after>=300 for r in results):
+            if (any(isinstance(r,FetchError) and r.retry_after>=300 for r in results)
+                    and rows[0]['store'] not in cooling_stores(db,time.time())):
                 break
         finally:
             client.request_guard,client.progress=old_guard,old_progress

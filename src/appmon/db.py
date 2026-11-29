@@ -200,6 +200,8 @@ def connect(cfg, *, initialize=False, allow_migration=False):
                 db.execute(create_table_sql(table, if_not_exists=True))
             from .app_icons import upgrade_requests
             upgrade_requests(db)
+            from .asset_schema import MEDIA_DISPATCH_COLUMNS
+            ensure_index(db,'app_media_assets','media_dispatch',MEDIA_DISPATCH_COLUMNS)
             ensure_index(db,'listings','listings_market','store,country,language,app_id')
             for name,columns in OBSERVATION_QUEUE_INDEXES.items():
                 ensure_index(db,'observation_targets',name,columns)
@@ -324,8 +326,9 @@ def key(job):
 def claim_details(db, countries, language, lease_seconds, limit=50, watchlist=False, now=None, google_limit=20, apple_limit=50, *, due_by=None, batch_window=None, cash_loans=False):
     """Claim only the jobs served by the next HTTP request, in a short transaction."""
     from .collection_batch import can_batch, retry_condition, NETWORK_ERRORS, batch_due_limit
+    from .collection_limits import store_filter
     now = time.time() if now is None else now
-    where = 'j.due<=%s AND j.lease_until<=%s'
+    where = 'j.due<=%s AND j.lease_until<=%s'+store_filter(db,now,'j.store')
     args = [now if due_by is None else due_by,now]
     if watchlist:
         source = 'jobs j JOIN watchlist w USING(store,app_id,country,language)'

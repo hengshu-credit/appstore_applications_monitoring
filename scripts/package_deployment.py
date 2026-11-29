@@ -26,8 +26,9 @@ def main():
     dirty=bool(subprocess.check_output(['git','status','--porcelain'],cwd=ROOT,text=True).strip())
     tag=sha[:12]+('-working' if dirty else '')
     backend='appmon-backend:'+tag;frontend='appmon-frontend:'+tag
-    run('docker','build','-t',backend,'.')
-    run('docker','build','-t',frontend,'frontend')
+    revision=sha+('-working' if dirty else '')
+    run('docker','build','--build-arg','APPMON_REVISION='+revision,'-t',backend,'.')
+    run('docker','build','--build-arg','APPMON_REVISION='+revision,'-t',frontend,'frontend')
     storage_images=['oceanbase/oceanbase-ce:4.4.2.1-101000022026050611','chrislusf/seaweedfs:4.52']
     for image in storage_images:run('docker','pull',image)
     with tempfile.TemporaryDirectory(dir=output.parent) as temp:

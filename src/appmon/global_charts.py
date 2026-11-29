@@ -56,7 +56,7 @@ def report(db,store,selection='',collection='top-free,top-paid,top-grossing',cat
         for kind in types:
             data=charts.view(db,store,c['code'],language,kind,category,cache,as_of=at if as_of is not None else None)
             current=data['latest_success'];target=data['target']
-            is_fresh=bool(current and target and data.get('ready',True) and at-current['observed_at']<=target['refresh_hours']*3600)
+            is_fresh=bool(current and target and data.get('quality')!='unavailable' and data.get('ready',True) and at-current['observed_at']<=target['refresh_hours']*3600)
             if as_of is None:is_fresh=is_fresh and not target['failures'] and bool(target['enabled']) if target else False
             observed+=int(current is not None);fresh+=int(is_fresh)
             boards.append({'collection':kind,'definition':data['definition'],'items':data['items'][:depth],
@@ -137,7 +137,7 @@ def app_summary(db,store,app_id,selection='',collection='top-free,top-paid,top-g
             current=board['latest_success'];target=board['target']
             if not current:missing+=1;continue
             if not board.get('ready',True):insufficient+=1;continue
-            fresh=at-current['observed_at']<=target['refresh_hours']*3600
+            fresh=board.get('quality')!='unavailable' and at-current['observed_at']<=target['refresh_hours']*3600
             if as_of is None:fresh=fresh and not target['failures'] and bool(target['enabled'])
             if not fresh:stale+=1;continue
             observed+=1

@@ -579,7 +579,10 @@ def dashboard(db, cfg, identifier, store='all', country='', state='', q='', days
         AND EXISTS (SELECT 1 FROM app_group_members m WHERE '''+where+''' AND m.store=e.store AND m.app_id=e.app_id
             AND m.country=e.country AND m.language=e.language) GROUP BY e.kind,day ORDER BY day''',(since,*args)).fetchall()
     from .collection_limits import settings
-    rate=db.execute("SELECT MAX(next_at) at FROM schedules WHERE name IN ('rate:global','rate:google','rate:apple')").fetchone()['at']
+    from .locales import stores
+    rates={r['name']:r['next_at'] for r in db.execute(
+        "SELECT name,next_at FROM schedules WHERE name IN ('rate:global','rate:google','rate:apple')").fetchall()}
+    rate=max(rates.get('rate:global',0),min(rates.get('rate:'+s,0) for s in stores(store)))
     statistics=dict(apps=len({(r['store'],r['app_id']) for r in rows}),targets=len(rows),countries=len({r['country'] for r in rows}),
         states=dict(Counter(r['state'] for r in rows)),classifications=dict(Counter(r['classification'] for r in rows)),new_members=sum(r['added_at']>=since for r in rows),
         fresh=sum(bool(r['last_success'] and r['last_success']>=time.time()-48*3600) for r in rows),errors=sum(bool(r['failures']) for r in rows),
@@ -594,7 +597,7 @@ def dashboard(db, cfg, identifier, store='all', country='', state='', q='', days
     return dict(group=owner,permission_categories=permission_categories,stats=statistics,countries=countries,events=events,event_counts={r['kind']:r['count'] for r in event_counts},
         scope_targets=sum(not country or r['country']==country for r in all_rows),
         money=fact_summaries(db,identifier,days,store,country),items=page,total=len(rows),offset=offset,limit=limit,has_more=offset+limit<len(rows),
-        collection=dict(paused=settings(db,cfg)['paused'],cooldown_seconds=max(0,int((rate or 0)-time.time()))),
+        collection=dict(paused=settings(db,cfg)['paused'],cooldown_seconds=max(0,int(rate-time.time()))),
         observed_at=time.time(),days=days,scope='按当前分组成员回看观察。应用按商店去重；状态按国家/语言观察目标统计。首次验证不等于新发布。下架仅指对应商店的当前国家/语言目标。关键词和榜单只显示有效采样命中；空值表示尚无有效数据。')
 
 

@@ -7,4 +7,6 @@ RUN npm run build
 FROM nginx:1.28-alpine
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /frontend/dist /usr/share/nginx/html
+ARG APPMON_REVISION=unknown
+LABEL org.opencontainers.image.revision=$APPMON_REVISION
 EXPOSE 80

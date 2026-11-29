@@ -63,15 +63,33 @@ export function createChartDetail(ctx) {
       ],
     });
     const quality = {
-      fresh: "有效观察",
+      fresh: d.latest_success && d.base_returned_count === 0 ? "来源返回空榜" : "有效观察",
       historical: "历史快照",
       paused: "采集已暂停",
-      failed: "最近采集失败，保留成功快照",
+      failed: d.latest_success ? "最近采集失败，显示上次有效快照" : "最近采集失败",
+      unavailable: "来源本次未提供榜单数据块",
       stale: "历史数据待更新",
       missing: "尚未采集",
       insufficient_history: "缺少可比较历史",
       partial: "部分资料缺失",
     };
+    const sample = d.sample;
+    const peers = sample?.same_order_countries;
+    const sampleFacts = d.latest_success ? [
+      `采集时间 ${stamp(d.latest_success.observed_at)}`,
+      `实际请求深度 ${sample?.requested_depth ?? "未记录"}`,
+      `基榜返回 ${d.base_returned_count} 条`,
+      d.definition.mode === "derived" && `派生榜 ${d.chart_count} 条`,
+      scope.store === "apple" && `Apple 来源更新时间 ${sample?.upstream_updated_at || "未记录"}`,
+    ].filter(Boolean).map(esc).join(" · ") : "";
+    const attempt = d.latest_attempt;
+    const lastCheck = attempt && attempt.outcome !== "ok"
+      ? `<p>${esc(stamp(attempt.observed_at))} · ${esc(d.quality === "unavailable" ? d.reason : attempt.error || "采集失败")}</p>`
+      : "";
+    const peerInfo = peers?.length
+      ? `<details><summary>同序市场 · 另有 ${peers.length} 个国家或地区</summary><p>按北京时间同日采样，在相同商店、基榜、分类、请求深度下，以下市场曾返回完全相同的应用顺序。</p><p>${peers.map((code) => esc(selectors.countryName(code))).join("、")}</p></details>`
+      : Array.isArray(peers) ? "<p>同日可比较的采样中，未发现其他市场返回相同顺序。</p>" : "";
+    const sampleInfo = `${lastCheck}${sampleFacts ? `<p>${sampleFacts}</p>` : ""}${peerInfo}`;
     if (
       !mount(
         `<div class="panel-heading"><div><h2>${esc(country)} · ${esc(name)}</h2><p class="sub">${esc(selectors.categoryName(scope.store, scope.category))} · ${esc(scope.language)} · ${esc(d.definition.mode === "derived" ? "本站派生榜" : "商店榜单")}</p></div><a class="button secondary" href="#globalcharts">返回全球排行榜</a></div>${filterBar(
@@ -98,7 +116,7 @@ export function createChartDetail(ctx) {
               ? '<button type="button" id="chart-detail-refresh" class="secondary">安排榜单刷新</button>'
               : "",
           },
-        )}${pagination({ id: "chart-detail-pages", offset: d.offset, limit: d.limit || scope.limit, total: d.total, hasMore: d.has_more, prevId: "chart-detail-prev", nextId: "chart-detail-next" })}<p class="sub">名次来自所选快照，应用指标展示当前市场明细。快照共 ${d.chart_count} 个应用，基榜返回 ${d.base_returned_count} 条。</p>${panel("榜单应用资料", `<div class="chart-app-details">${`<details><summary>榜单来源与口径</summary><p>${esc(d.latest_success?.source || "暂无来源")} · ${esc(d.definition.note)} ${esc(d.reason)} ${esc(d.metadata_note)} ${esc(d.metadata_warning)}</p></details>` + rows}</div>`)}<p class="sub">点击应用名称进入该市场的应用详情，可采集尚缺资料；这里只展示来源实际返回的榜单范围。</p>`,
+        )}${pagination({ id: "chart-detail-pages", offset: d.offset, limit: d.limit || scope.limit, total: d.total, hasMore: d.has_more, prevId: "chart-detail-prev", nextId: "chart-detail-next" })}${sampleInfo}${panel("榜单应用资料", `<div class="chart-app-details">${`<details><summary>榜单来源与口径</summary><p>${esc(d.latest_success?.source || "暂无来源")} · ${esc(d.definition.note)} ${esc(d.reason)} ${esc(d.metadata_note)} ${esc(d.metadata_warning)}</p>${sample?.ordered_ids_sha256 ? `<p class="chart-sample-digest">按名次排列的应用 ID 摘要（SHA-256） <code>${esc(sample.ordered_ids_sha256)}</code></p>` : ""}</details>` + rows}</div>`)}<p class="sub">点击应用名称进入该市场的应用详情，可采集尚缺资料。</p>`,
         rev,
         [
           quality[d.quality] || "尚未采集",

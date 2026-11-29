@@ -8,7 +8,7 @@ import uuid
 
 from .db import add_apps, claim, dump, enqueue, key, reserve
 from .ingest import disk_check, sync_seed, valid_id
-from .stores import Client, FetchError
+from .stores import Client, CollectionDeferred, FetchError
 from .catalog import listing_category
 from .content_store import load_many, marker, put, reference
 from .listing_status import state_key
@@ -135,15 +135,18 @@ def discover(cfg, db, client=None, max_sources=None, managed=False):
                 GROUP BY store,developer ORDER BY MAX(checked_at) DESC LIMIT 100""", (country,)).fetchall()
         sources += [(r["store"], country, "developer", str(r["developer"])) for r in developers if r["developer"]]
     results = []
-    for source in sources[:max_sources]:
+    for source in sources:
+        if max_sources is not None and len(results)>=max_sources:
+            break
         if managed:
             from .pipelines import settings
             if not settings(db,cfg,'discovery')['enabled']:
                 break
         store, country, kind, term = source
         name = ":".join(source)
-        schedule = db.execute("SELECT next_at FROM schedules WHERE name=%s", ("discover:" + name,)).fetchone()
-        if schedule and schedule["next_at"] > time.time():
+        schedule = db.execute("SELECT MAX(next_at) next_at FROM schedules WHERE name IN (%s,%s)",
+                              ("discover:" + name,'backoff:'+store)).fetchone()
+        if (schedule["next_at"] or 0) > time.time():
             continue
         from .task_logs import execution
         with execution(db,client,'pipelines','discovery',name) as task_log:
@@ -162,6 +165,10 @@ def discover(cfg, db, client=None, max_sources=None, managed=False):
                 reserve(db, "discover:" + name, cfg["discovery_hours"] * 3600)
                 results.append({"source": name, "count": len(rows), "added": added})
                 task_log.finish("ok",detail=f"发现 {len(rows)} 个应用，新增 {added} 个")
+            except CollectionDeferred as e:
+                reserve(db,"discover:"+name,max(1,e.retry_after))
+                results.append({"source":name,"deferred":str(e)})
+                task_log.write("deferred",str(e))
             except (FetchError, ValueError, KeyError, TypeError) as e:
                 message = str(e) if isinstance(e, FetchError) else type(e).__name__
                 with db:
@@ -205,7 +212,13 @@ def daemon(cfg, db):
             if not queued or queued['next_at'] <= time.time():
                 enqueue(db,pool_cfg['countries'],pool_cfg['language'])
                 reserve(db,queue_name,cfg['seed_sync_hours']*3600)
-        counts = dispatch_once(db,cfg,'monitor')
+        try:
+            counts = dispatch_once(db,cfg,'monitor')
+        except Exception as exc:
+            code=exc.args[0] if exc.args and isinstance(exc.args[0],int) else '-'
+            log.error('Monitor collection batch failed: %s code=%s',type(exc).__name__,code)
+            time.sleep(5)
+            continue
         log.info("Batch %s", counts)
         if not counts["processed"]:
-            time.sleep(30)
+            time.sleep(1 if counts.get('error') else 30)

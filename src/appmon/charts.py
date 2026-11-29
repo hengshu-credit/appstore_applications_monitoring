@@ -10,6 +10,15 @@ from .listing_status import CURRENT_STATE
 
 CHART_DEPTH = {'apple':200,'google':500}
 
+
+def sample_day(observed_at):
+    """Day number in Beijing time, matching daily chart exports."""
+    return math.floor((observed_at+8*3600)/86400)
+
+
+def ordered_ids_sha256(identifiers):
+    return hashlib.sha256('\n'.join(identifiers).encode('utf-8')).hexdigest()
+
 DEFINITIONS = [
     ('top-free','免费榜','top-free'),('top-paid','付费榜','top-paid'),('top-grossing','畅销榜','top-grossing'),
     ('trending','人气飙升榜','top-free'),('new-free','新应用免费榜','top-free'),
@@ -47,16 +56,22 @@ def _snapshot(db,store,country,language,category,collection,cache,as_of=None,com
     if key in cache:return cache[key]
     categories=['','APPLICATION'] if store=='google' and category in ('','APPLICATION') else [category]
     marks=','.join('%s' for _ in categories)
-    join='r.id=t.latest_success_id'; prefix=[]
+    join='r.id=t.latest_success_id'; attempt_join='a.id=t.latest_attempt_id';prefix=[]
     if as_of is not None:
         join="r.id=(SELECT h.id FROM observation_runs h WHERE h.target_id=t.id AND h.outcome='ok' AND h.observed_at<=%s ORDER BY h.observed_at DESC,h.id DESC LIMIT 1)"
-        prefix=[as_of]
-    target=db.execute(f'''SELECT t.*,r.observed_at FROM observation_targets t LEFT JOIN observation_runs r
-        ON {join} WHERE t.kind='chart' AND t.store=%s AND t.country=%s AND t.language=%s
+        attempt_join="a.id=(SELECT h.id FROM observation_runs h WHERE h.target_id=t.id AND h.observed_at<=%s ORDER BY h.observed_at DESC,h.id DESC LIMIT 1)"
+        prefix=[as_of,as_of]
+    target=db.execute(f'''SELECT t.*,r.observed_at,a.id attempt_id,a.observed_at attempt_at,
+        a.outcome attempt_outcome,a.coverage attempt_coverage,a.error attempt_error
+        FROM observation_targets t LEFT JOIN observation_runs r ON {join}
+        LEFT JOIN observation_runs a ON {attempt_join} WHERE t.kind='chart' AND t.store=%s AND t.country=%s AND t.language=%s
         AND t.collection=%s AND t.category IN ({marks}) ORDER BY r.observed_at DESC,t.id DESC LIMIT 1''',
         (*prefix,store,country,language,collection,*categories)).fetchone()
     if not target:cache[key]=(None,None,None,[],{});return cache[key]
     target.pop('token',None)
+    attempt={'id':target.pop('attempt_id'),'observed_at':target.pop('attempt_at'),'outcome':target.pop('attempt_outcome'),
+             'coverage':target.pop('attempt_coverage'),'error':target.pop('attempt_error')}
+    target['latest_attempt']=attempt if attempt['id'] else None
     current=db.execute('SELECT * FROM observation_runs WHERE id=%s',(target['latest_success_id'],)).fetchone() if target['latest_success_id'] else None
     previous=db.execute('SELECT * FROM observation_runs WHERE id=%s',(target['previous_success_id'],)).fetchone() if target['previous_success_id'] else None
     if as_of is not None or compare_days:
@@ -136,8 +151,18 @@ def view(db,store,country,language,collection='top-free',category='',cache=None,
     quality='missing' if not current else 'insufficient_history' if not ready else 'historical' if as_of is not None else (
         'paused' if not target['enabled'] else 'failed' if target['failures'] else
         'stale' if boundary-current['observed_at']>target['refresh_hours']*3600 else 'partial' if unknown else 'fresh')
+    attempt=target and target['latest_attempt']
+    # The validated November export predates the explicit outcome. Match only
+    # its exact identified-RPC diagnostic and preserve the original run row.
+    if attempt and (attempt['outcome']=='unavailable' or
+            (store=='google' and attempt['outcome']=='error' and
+             attempt['error']=='Google HTTP 200: no chart block in identified RPC response')):
+        quality='unavailable'
+        reason='该地区的商店响应未提供榜单数据块。'+('显示上次取得的基榜快照。' if current else '尚无有效排名。')
+    elif attempt and attempt['outcome']=='error' and not current:
+        quality='failed'
     return {'definition':spec,'store':store,'country':country,'language':language,'category':category,'target':target,
-            'latest_success':current,'previous_success':previous,'items':rows,'reason':reason,
+            'latest_success':current,'latest_attempt':attempt,'previous_success':previous,'items':rows,'reason':reason,
             'unknown_release_count':unknown,'base_returned_count':len(items),'exited_items':exited,
             'comparison_available':compatible,'compare_days':compare_days,'quality':quality,'ready':bool(current and ready),
             'history':db.execute("SELECT id,observed_at,returned_count FROM observation_runs WHERE target_id=%s AND outcome='ok' ORDER BY observed_at DESC,id DESC LIMIT 100",(target['id'],)).fetchall() if target else []}
@@ -158,6 +183,28 @@ def app_rankings(db,store,app_id,country,language,categories):
                            'change':entry['change'] if entry else None,'reason':report['reason'],
                            'status':'unsupported' if report.get('unsupported') else 'not_checked' if not report['latest_success'] else 'observed' if entry else 'not_observed'})
     return result
+
+
+def sampling_info(db,run,target,as_of):
+    if not run:
+        return None
+    sample=db.execute('SELECT * FROM chart_samples WHERE run_id=%s',(run['id'],)).fetchone()
+    if not sample:
+        return None
+    peers=None
+    if run['returned_count'] and sample['requested_depth'] and sample['ordered_ids_sha256']:
+        categories=['','APPLICATION'] if target['store']=='google' and target['category'] in ('','APPLICATION') else [target['category']]
+        marks=','.join('%s' for _ in categories)
+        cutoff='AND r.observed_at<=%s' if as_of is not None else ''
+        matches=db.execute(f'''SELECT DISTINCT t.country FROM chart_samples s
+            JOIN observation_runs r ON r.id=s.run_id JOIN observation_targets t ON t.id=r.target_id
+            WHERE s.sample_day=%s AND s.requested_depth=%s AND s.ordered_ids_sha256=%s
+            AND r.outcome='ok' AND r.returned_count=%s AND t.store=%s AND t.kind='chart' AND t.collection=%s
+            AND t.category IN ({marks}) AND t.country<>%s {cutoff} ORDER BY t.country''',
+            (sample['sample_day'],sample['requested_depth'],sample['ordered_ids_sha256'],run['returned_count'],
+             target['store'],target['collection'],*categories,target['country'],*([as_of] if as_of is not None else []))).fetchall()
+        peers=[r['country'] for r in matches]
+    return sample|{'same_order_countries':peers}
 
 
 def detail(db,store,country,language,collection='top-free',category='',as_of=None,q='',offset=0,limit=50,cfg=None):
@@ -209,6 +256,7 @@ def detail(db,store,country,language,collection='top-free',category='',as_of=Non
         if q and q.casefold() not in ' '.join(str(row.get(k) or '') for k in ('name','app_id','developer')).casefold():continue
         enriched.append(row)
     return {k:v for k,v in report.items() if k not in ('items','history','exited_items')}|{
+        'sample':sampling_info(db,current,report['target'],as_of),
         'items':enriched[offset:offset+limit],'total':len(enriched),'chart_count':len(items),'offset':offset,'limit':limit,
         'has_more':offset+limit<len(enriched),'metadata_warning':metadata_warning,'metadata_note':
         '历史应用资料仅使用不晚于该榜单快照的记录。' if as_of is not None else

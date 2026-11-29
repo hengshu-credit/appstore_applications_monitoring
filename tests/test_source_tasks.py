@@ -22,6 +22,20 @@ class SourceQueueTest(OceanBaseTestCase):
         self.spec=dict(store='apple',country='us',language='en',genre='FINANCE',period='weekly',start='2025-01-05',limit=20)
         self.response={'result':{'rows':[dict(week='2025-01-05',countryOrRegion='US',genre='FINANCE',searchTerm='budget',rankInGenre=3,searchPopularity1to100=88)]}}
 
+    def test_apple_ads_unavailability_allows_other_store_and_local_import(self):
+        from appmon import collection_limits
+        queue.enqueue(self.db,'aso_popularity',self.spec)
+        response=SimpleNamespace(status_code=503,headers={'Retry-After':'1800'})
+        with patch.dict(os.environ,{'APPLE_ADS_ACCESS_TOKEN':'test-token','APPLE_ADS_AD_ACCOUNT_ID':'123'}),patch('appmon.apple_popularity.requests.post',return_value=response) as http:
+            self.assertEqual(queue.work(self.db,self.cfg)['error'],1)
+            queue.enqueue(self.db,'aso_popularity',self.spec|{'country':'gb'})
+            queue.enqueue(self.db,'aso_import',self.spec|{'response':self.response})
+            self.assertEqual(queue.work(self.db,self.cfg)['ok'],1)
+            self.assertEqual(queue.work(self.db,self.cfg)['processed'],0)
+            http.assert_called_once()
+        self.assertGreater(collection_limits.admission(self.db,self.cfg,'apple'),1790)
+        self.assertLess(collection_limits.admission(self.db,self.cfg,'google'),2)
+
     def test_invalid_receipts_and_imports_do_not_enter_queue(self):
         for response in ({'result':None},{'result':'invalid'},None):
             with self.assertRaises(ValueError):queue.enqueue(self.db,'aso_import',self.spec|{'response':response})

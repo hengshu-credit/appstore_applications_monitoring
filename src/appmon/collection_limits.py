@@ -2,9 +2,11 @@
 import json
 import math
 import time
+from email.utils import parsedate_to_datetime
 from .db import dump
 
 NAME = 'request-limits'
+TRANSIENT_BACKOFF_SECONDS = 60
 
 
 def settings(db, cfg):
@@ -95,15 +97,46 @@ def withdraw(db,ticket):
         pass
 
 
-def cooldown(db, cfg, store, retry_after):
-    delay = max(settings(db,cfg)['cooldown_seconds'], retry_after)
+def retry_after_seconds(value):
+    try:
+        seconds = float(value)
+    except (ValueError, TypeError):
+        try:
+            stamp = parsedate_to_datetime(value)
+            if stamp.tzinfo is None:
+                return 0
+            seconds = stamp.timestamp() - time.time()
+        except (TypeError, ValueError, OverflowError, OSError):
+            return 0
+    return max(0, seconds) if math.isfinite(seconds) else 0
+
+
+def cooldown(db, cfg, store, retry_after, *, shared=True):
+    # A rejection at the shared egress holds both stores. Transient failures
+    # keep a separate marker so workers can skip queued work for that store.
+    keys = ('rate:global', 'rate:'+store) if shared else ('rate:'+store, 'backoff:'+store)
+    delay = max(settings(db,cfg)['cooldown_seconds'] if shared else TRANSIENT_BACKOFF_SECONDS, retry_after)
+    until = time.time()+delay
     with db:
-        # Shared IP protection: a rejection from either store cools all workers.
-        for key in ('rate:global', 'rate:'+store):
+        for key in keys:
             db.execute('''INSERT INTO schedules VALUES(%s,%s)
                 ON DUPLICATE KEY UPDATE next_at=GREATEST(schedules.next_at,VALUES(next_at))''',
-                (key,time.time()+delay))
+                (key,until))
     return delay
+
+
+def cooling_stores(db, now):
+    return {r['name'][8:] for r in db.execute(
+        "SELECT name FROM schedules WHERE name IN ('backoff:apple','backoff:google') AND next_at>%s", (now,)).fetchall()}
+
+
+def store_filter(db, now, column='store', *, cooling=None, allow=None):
+    cooling = cooling_stores(db,now) if cooling is None else cooling
+    if not cooling:
+        return ''
+    other = 'apple' if 'google' in cooling else 'google'
+    available = '0=1' if len(cooling)==2 else f"{column}='{other}'"
+    return f' AND ({available} OR {allow})' if allow else ' AND '+available
 
 
 def blocked(db, cfg):

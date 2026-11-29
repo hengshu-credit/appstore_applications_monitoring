@@ -13,6 +13,19 @@
 
 ## 榜单和增长口径
 
+### 当天榜单覆盖与补采
+
+按北京时间统计每个商店、国家、语言、榜种和分类的当日覆盖。默认覆盖各国总榜与金融榜。可用 `--scope national`、`finance`、`other` 或 `all` 指定范围。预算按 Apple 单榜请求、Google 同市场批量请求和共享限速估算，同时列出最近一小时的实际榜单 HTTP 请求数。
+
+```sh
+appmon charts-day status
+appmon charts-day status --store apple --scope all
+appmon charts-day collect --scope priority --max-batches 20
+appmon charts-day replay-finance --date 2026-11-29
+```
+
+单次补采依据当天已保存的结果跳过已覆盖或已确认无数据块的目标，共用日配额、全局暂停、商店退避和任务租约。新建目标默认关闭周期采集，已有目标保留启停状态、深度及刷新周期。再次调用会继续检查剩余缺口。历史日期支持查询和重放；重放按地区把金融榜应用加入现金贷详情核验队列，已处理或人工排除的目标保留原状态。
+
 原有 `installs` 字段继续表示Google安装档位下限。新增 `installs_reported` 来自现有解析器的 `realInstalls`，不改写旧指标含义。`has_ads`、`has_iap` 同时保存；来源未返回则为空。
 
 `app_metrics_daily` 在每次有效详情采集时写入，即使详情内容未改变也保留每日观察。每个商店、应用、请求国家、语言、UTC日期保留当天最后一次成功观察及原始响应位置；迟到观察不能覆盖较新的日记录。失败不会伪造日指标。

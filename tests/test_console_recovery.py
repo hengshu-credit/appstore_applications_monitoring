@@ -1,10 +1,17 @@
 import unittest
 from unittest.mock import Mock,patch
 import pymysql
-from appmon import console
+from appmon import console, monitor
 
 
 class ConsoleRecoveryTest(unittest.TestCase):
+    def test_monitor_keeps_dispatching_after_unexpected_batch_failure(self):
+        with patch('appmon.pipelines.configured',return_value=(False,{})), \
+             patch('appmon.dispatcher.dispatch_once',side_effect=[RuntimeError('batch failed'),{'processed':0}]) as dispatch, \
+             patch.object(monitor.time,'sleep',side_effect=[None,SystemExit]), self.assertLogs(monitor.log,level='ERROR'):
+            with self.assertRaises(SystemExit):monitor.daemon({},Mock())
+        self.assertEqual(dispatch.call_count,2)
+
     def test_broken_connection_does_not_poison_next_maintenance_cycle(self):
         first,second=Mock(),Mock()
         with patch('threading.Thread'),patch('appmon.db.connect',side_effect=[first,second]) as connect,\

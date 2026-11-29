@@ -106,6 +106,8 @@ def verify(archive):
         raise ValueError('备份存在重复路径')
     manifest = json.loads(archive.read('manifest.json'))
     expected_tables = set(TABLES)
+    if 'chart_samples' not in manifest['tables']:
+        expected_tables.remove('chart_samples')  # Earlier snapshots have no sampling metadata.
     loan_tables = {'cash_loan_checks', 'app_group_rules'}
     if loan_tables.isdisjoint(manifest['tables']):
         expected_tables -= loan_tables

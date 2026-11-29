@@ -124,3 +124,41 @@ class StoragePolicyTest(OceanBaseTestCase):
         with patch('appmon.storage_policy.shutil.disk_usage',return_value=SimpleNamespace(free=30*1024**3)):
             self.assertTrue(blocked(self.db,self.cfg))
         self.assertEqual(self.db.execute("SELECT COUNT(*) n FROM collection_logs WHERE event='storage_paused'").fetchone()['n'],1)
+
+    def test_screenshot_claim_pages_past_old_refs_and_skips_locked_shared_asset(self):
+        from appmon.db import connect
+        from appmon.dispatcher import ready
+        assets=[('apple',str(i),'https://is1.mzstatic.com/'+str(i),'test') for i in range(67)]
+        self.db.executemany('INSERT INTO app_media_assets(store,url_hash,source_url,label) VALUES(%s,%s,%s,%s)',assets)
+        ids=[r['id'] for r in self.db.execute('SELECT id FROM app_media_assets ORDER BY id').fetchall()]
+        self.db.executemany("INSERT INTO app_media_refs VALUES('apple',%s,'us','en','screenshots',%s,%s)",
+                            [('100' if i>=64 else 'old',i,asset) for i,asset in enumerate(ids)])
+        self.db.execute('UPDATE app_media_assets SET manual_paused=1 WHERE id=%s',(ids[64],))
+        self.db.execute('UPDATE app_media_assets SET due=10 WHERE id IN %s',(tuple(ids[65:]),))
+        self.assertFalse(ready(self.db,self.cfg,'screenshots',20,due_by=9))
+        self.assertTrue(ready(self.db,self.cfg,'screenshots',20,due_by=10))
+        other=connect(self.cfg)
+        client=Client(self.cfg,self.db)
+        try:
+            with other:
+                other.execute('SELECT id FROM app_media_assets WHERE id=%s FOR UPDATE',(ids[65],)).fetchone()
+                with patch('appmon.icon_batches.download',return_value=dict(file_path='ok',mime='image/png',fetched_at=20)):
+                    counts=app_media.work(self.cfg,self.db,client,due_by=10)
+            self.assertEqual(counts.get('ok'),1)
+            self.assertEqual(self.db.execute('SELECT id FROM app_media_assets WHERE checked_at IS NOT NULL').fetchall(),
+                             [{'id':ids[66]}])
+        finally:
+            client.session.close()
+            other.close()
+
+    def test_removing_scope_after_page_read_prevents_lease(self):
+        app_media.remember(self.db,self.cfg,self.m,{'screenshots':['https://is1.mzstatic.com/old.png']})
+        original=app_media.scoped_assets
+        def remove_after_read(db,ids):
+            result=original(db,ids)
+            if result:db.execute('DELETE FROM app_group_members')
+            return result
+        with patch.object(app_media,'scoped_assets',side_effect=remove_after_read):
+            self.assertIsNone(app_media.claim(self.db,time.time(),time.time(),'test-token'))
+        self.assertEqual(self.db.execute('SELECT token,lease_until FROM app_media_assets').fetchone(),
+                         {'token':None,'lease_until':0})

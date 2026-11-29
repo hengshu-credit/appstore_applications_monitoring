@@ -22,6 +22,38 @@ class JpegRecoveryTest(unittest.TestCase):
 
 
 class CollectionRecoveryTest(OceanBaseTestCase):
+    def test_worker_continues_healthy_market_after_long_store_retry_after(self):
+        from appmon.keyword_stores import SearchResult
+        market=dict(country='us',language='en',keyword='credit')
+        add_targets(self.db,[market|{'store':'google'},market|{'store':'apple'}])
+        client=KeywordClient(self.cfg,self.db)
+        def fail_google(rows):
+            client.get('google','https://example.com')
+        with patch.object(client.session,'get',return_value=SimpleNamespace(status_code=503,headers={'Retry-After':'1800'})), patch.object(client,'search_many',side_effect=fail_google), patch.object(client,'search',return_value=SearchResult([],b'','fixture')) as apple:
+            result=work_keywords(self.cfg,self.db,2,client)
+        self.assertEqual((result['error'],result['ok']),(1,1))
+        self.assertEqual(apple.call_args.args[0]['store'],'apple')
+
+    def test_targeted_keyword_does_not_record_unattempted_request_as_failure(self):
+        spec=dict(store='apple',country='us',language='en',keyword='credit')
+        target=add_targets(self.db,[spec])['ids'][0]
+        client=KeywordClient(self.cfg,self.db)
+        with patch.object(client,'search',side_effect=CollectionDeferred('商店请求暂时退避',60)):
+            result=work_keywords(self.cfg,self.db,1,client,target_id=target)
+        self.assertEqual(result.get('deferred'),1)
+        self.assertEqual(self.db.execute('SELECT COUNT(*) n FROM keyword_runs').fetchone()['n'],0)
+        self.assertEqual(self.db.execute('SELECT failures,token FROM keyword_targets').fetchone(),dict(failures=0,token=None))
+
+    def test_discovery_skips_cooling_store_without_recording_errors(self):
+        from appmon.monitor import discover
+        cfg=self.cfg|dict(countries=['us'],google_categories=['FINANCE'],search_terms=[])
+        client=Client(cfg,self.db)
+        collection_limits.cooldown(self.db,cfg,'apple',60,shared=False)
+        with patch.object(client,'discover',return_value=[]) as fetch:
+            result=discover(cfg,self.db,client,max_sources=1)
+        fetch.assert_called_once_with('google','us','chart','FINANCE')
+        self.assertEqual([r['source'] for r in result],['google:us:chart:FINANCE'])
+
     def test_admission_wait_requeues_without_new_failed_observation(self):
         identifier=add_targets(self.db,[dict(store='google',country='us',language='en',keyword='budget',depth=100)])['ids'][0]
         client=KeywordClient(self.cfg,self.db)

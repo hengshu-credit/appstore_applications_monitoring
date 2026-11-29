@@ -4,7 +4,7 @@ import json
 import time
 import uuid
 from .app_icons import source_url
-from .storage_policy import media_allowed,media_predicate
+from .storage_policy import latest_chart_apps,media_allowed
 from .collection_batch import touch
 
 FIELDS={'screenshots':'应用截图','ipad_screenshots':'iPad 截图','appletv_screenshots':'Apple TV 截图',
@@ -38,8 +38,60 @@ def remember(db,cfg,job,payload,*,icon_recorded=False):
     return count
 
 
-def active_predicate(alias='a'):
-    return f'EXISTS(SELECT 1 FROM app_media_refs r WHERE r.asset_id={alias}.id AND '+media_predicate('r')+')'
+def scoped_assets(db,ids):
+    """Follow references from the candidate IDs into groups and current top-50 charts."""
+    refs=db.execute('SELECT DISTINCT asset_id,store,app_id FROM app_media_refs WHERE asset_id IN %s',(ids,)).fetchall()
+    by_store={}
+    for ref in refs:
+        apps=by_store.setdefault(ref['store'],{})
+        apps.setdefault(ref['app_id'],set()).add(ref['asset_id'])
+    eligible=set()
+    for store,apps in by_store.items():
+        app_ids=list(apps)
+        for start in range(0,len(app_ids),256):
+            batch=tuple(app_ids[start:start+256])
+            members={r['app_id'] for r in db.execute("""SELECT DISTINCT app_id FROM app_group_members
+                WHERE store=%s AND app_id IN %s""",(store,batch)).fetchall()}
+            remaining=tuple(app for app in batch if app not in members)
+            if remaining:members.update(latest_chart_apps(db,store,remaining))
+            for app in members:eligible.update(apps.get(app,()))
+    return eligible
+
+
+def candidates(db,now,due_by,*,cooling=None):
+    from .collection_limits import store_filter
+    stores=store_filter(db,now,'a.store',cooling=cooling)
+    after=None
+    while True:
+        sql="""SELECT a.id,a.due FROM app_media_assets a WHERE a.enabled=1 AND a.manual_paused=0
+            AND a.due<=%s AND a.lease_until<=%s"""+stores
+        params=[due_by,now]
+        if after:
+            sql+=' AND (a.due,a.id)>(%s,%s)'
+            params.extend(after)
+        page=db.execute(sql+' ORDER BY a.due,a.id LIMIT 64',params).fetchall()
+        if not page:return
+        eligible=scoped_assets(db,tuple(row['id'] for row in page))
+        for row in page:
+            if row['id'] in eligible:yield row['id']
+        if len(page)<64:return
+        after=page[-1]['due'],page[-1]['id']
+
+
+def claim(db,now,due_by,token):
+    from .collection_limits import store_filter
+    from .task_windows import before_claim
+    for asset in candidates(db,now,due_by):
+        with db:
+            claimed_at=time.time()
+            row=db.execute("""SELECT a.* FROM app_media_assets a WHERE a.id=%s AND a.enabled=1
+                AND a.manual_paused=0 AND a.due<=%s AND a.lease_until<=%s"""+
+                store_filter(db,claimed_at,'a.store')+' FOR UPDATE SKIP LOCKED',(asset,due_by,claimed_at)).fetchone()
+            if not row or not scoped_assets(db,(asset,)):continue
+            if not before_claim(db,'media',[row],claimed_at):continue
+            db.execute('UPDATE app_media_assets SET token=%s,lease_until=%s WHERE id=%s',(token,claimed_at+600,asset))
+            row['token']=token
+            return row
 
 
 def sync_existing(db,cfg,wait=0):
@@ -95,25 +147,18 @@ def work(cfg,db,client,*,due_by=None):
     if blocked(db,cfg):return {'processed':0}
     now=time.time();token=uuid.uuid4().hex
     due_by = now if due_by is None else due_by
-    # Scope joins are nonlocking; only the chosen asset is locked and rechecked.
-    candidate=db.execute('SELECT a.id FROM app_media_assets a WHERE a.enabled=1 AND a.due<=%s AND a.lease_until<=%s AND '+active_predicate()+
-        ' ORDER BY a.due,a.id LIMIT 1',(due_by,now)).fetchone()
-    if not candidate:return {'processed':0}
-    with db:
-        row=db.execute('SELECT * FROM app_media_assets WHERE id=%s AND enabled=1 AND due<=%s AND lease_until<=%s FOR UPDATE SKIP LOCKED',
-            (candidate['id'],due_by,now)).fetchone()
-        if not row:return {'processed':0}
-        from .task_windows import before_claim
-        if not before_claim(db,'media',[row],time.time()):return {'processed':0}
-        db.execute('UPDATE app_media_assets SET token=%s,lease_until=%s WHERE id=%s',(token,now+600,row['id']))
-    row['token']=token;log=Execution(db,'media',row['id']);log.write('started','开始下载共享图片：'+row['label'])
+    row=claim(db,now,due_by,token)
+    if not row:return {'processed':0}
+    log=Execution(db,'media',row['id']);log.write('started','开始下载共享图片：'+row['label'])
     from .collection_lineage import record_dispatch
     record_dispatch(db,'screenshots',row['store'],1)
     old=client.request_guard
     def guard():
         from .stores import CollectionDeferred
         if old:old()
-        if not db.execute('SELECT 1 FROM app_media_assets a WHERE a.id=%s AND a.token=%s AND a.enabled=1 AND '+active_predicate(),(row['id'],token)).fetchone():
+        lease=db.execute('''SELECT 1 FROM app_media_assets WHERE id=%s AND token=%s AND lease_until>%s
+            AND enabled=1 AND manual_paused=0''',(row['id'],token,time.time())).fetchone()
+        if not lease or not scoped_assets(db,(row['id'],)):
             raise CollectionDeferred('图片任务已暂停或移出关注范围',60)
     client.request_guard=guard
     try:

@@ -473,6 +473,9 @@
 .chart-detail-table .appcell {
   min-width: 0;
 }
+.chart-sample-digest {
+  overflow-wrap: anywhere;
+}
 .chart-detail-text {
   display: -webkit-box;
   -webkit-box-orient: vertical;

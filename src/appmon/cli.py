@@ -3,6 +3,7 @@ import json
 import logging
 import sys
 import time
+from datetime import date
 from pathlib import Path
 
 from .config import load
@@ -25,6 +26,13 @@ def main():
     marketdata.add_argument('--file',help='Plan JSON or exported UTF-8 CSV file')
     marketdata.add_argument('--limit',type=int,default=5)
     configure_cli(sub)
+    charts = sub.add_parser('charts-day',help='按北京时间核对榜单缺口、单次补采或重放金融榜候选')
+    charts.add_argument('action', choices=['status','collect','replay-finance'])
+    charts.add_argument('--scope', choices=['priority','national','finance','other','all'], default='priority',
+                        help='priority 包含各国总榜和金融榜')
+    charts.add_argument('--store', choices=['all','apple','google'], default='all')
+    charts.add_argument('--date', type=date.fromisoformat,help='北京时间 YYYY-MM-DD；补采仅支持当天')
+    charts.add_argument('--max-batches',type=int,default=20,help='本次调用最多执行的商店批次')
     accounts = sub.add_parser('accounts', help='Local operator account recovery')
     accounts.add_argument('action', choices=['recover-admin'])
     web = sub.add_parser("web", help="Start the local observation console")
@@ -97,6 +105,19 @@ def main():
                 worker(cfg)
                 return 0
             result = run_once(cfg, db, args.limit)
+        elif args.command == 'charts-day':
+            from . import chart_day
+            day = args.date or chart_day.today()
+            if args.action=='collect':
+                if day!=chart_day.today() or args.max_batches<1:parser.error('补采仅支持当天且批次数必须大于零')
+                result = chart_day.collect(db,cfg,args.scope,args.store,args.max_batches)
+                result['coverage'] = chart_day.plan(db,cfg,day,args.scope,args.store)
+            elif args.action=='replay-finance':
+                if args.store!='all' or args.scope not in ('finance','priority'):
+                    parser.error('replay-finance 处理指定日期两家商店的金融榜')
+                result = chart_day.replay_finance(db,day)
+            else:
+                result = chart_day.plan(db,cfg,day,args.scope,args.store)
         elif args.command == 'marketdata':
             from . import marketdata_source as af
             try:
@@ -157,6 +178,7 @@ def main():
             temp.replace(target)
             result = {"rows": count, "path": str(target)}
         print(json.dumps(result, ensure_ascii=False, indent=2))
+        if args.command=='charts-day' and result.get('errors'):return 2
         if args.command == 'marketdata' and result.get('error'):return 2
         if args.command == "run" and result["error"]:
             return 2

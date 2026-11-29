@@ -5,4 +5,6 @@ COPY src ./src
 COPY licenses ./licenses
 RUN pip install --no-cache-dir .
 COPY config.toml ./
+ARG APPMON_REVISION=unknown
+LABEL org.opencontainers.image.revision=$APPMON_REVISION
 CMD ["appmon", "daemon"]

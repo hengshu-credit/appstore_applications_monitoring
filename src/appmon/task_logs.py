@@ -47,7 +47,8 @@ class Execution:
     def finish(self,outcome,accepted=True,detail='',error=None,*,events=None):
         elapsed = time.monotonic()-self.started
         state = 'stale' if not accepted else outcome
-        labels = {'ok':'采集成功，数据已保存','missing':'本次地区查询未发现应用','error':'采集失败，保留上次有效数据','stale':'租约已失效，本次结果未写入'}
+        labels = {'ok':'采集成功，数据已保存','missing':'本次地区查询未发现应用','error':'采集失败，保留上次有效数据',
+                  'unavailable':'来源本次未提供榜单数据块，已安排复核','stale':'租约已失效，本次结果未写入'}
         if error is not None:
             detail=(detail+'；' if detail else '')+'原因：'+safe_message(error)
         self.write(state,f'{labels.get(state,state)}；耗时 {elapsed:.2f} 秒'+(f'；{detail}' if detail else ''),

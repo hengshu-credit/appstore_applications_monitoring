@@ -3,7 +3,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 from appmon.stores import FetchError
-from appmon.observation_stores import ObservationClient, chart_result
+from appmon.observation_stores import ChartFormatError, ObservationClient, chart_result
 from appmon.keyword_stores import KeywordClient
 from appmon.google_rpc import parse_frames
 from appmon.pagination import PageWindow
@@ -34,6 +34,45 @@ def search_next(start,end,token=None):
 class CollectionDepthTest(unittest.TestCase):
     def target(self,depth=500,**values):
         return dict(kind='reviews',store='google',country='us',language='en',app_id='com.example.app',depth=depth)|values
+
+    def test_google_chart_distinguishes_identified_no_block_empty_and_unknown_formats(self):
+        from test_google_batches import FIXTURES
+        import copy
+        missing=[[None,None,None,[],False,['qgIMCgoKBlNUUkVBTRoA']]]
+        empty=copy.deepcopy(FIXTURES['chart'])
+        empty[0][1][0][28][0]=[]
+        almost=copy.deepcopy(missing)
+        almost[0][4]=0
+        client=ObservationClient({},None)
+        target=self.target(250,kind='chart',collection='top-paid',category='')
+        payloads=[missing,empty,almost,[[None]],FIXTURES['chart']]
+        with patch('appmon.google_rpc.rpc_many',return_value=(payloads,b'raw')):
+            results=client.fetch_observations([target]*len(payloads))
+        self.assertEqual((results[0].outcome,results[0].coverage,results[0].requested_depth),
+                         ('unavailable','chart_no_data_block',250))
+        self.assertEqual((results[1].outcome,results[1].coverage,results[1].items),('ok','chart_empty',[]))
+        self.assertTrue(all(isinstance(r,ChartFormatError) for r in results[2:4]))
+        self.assertGreater(len(results[-1].items),0)
+        reply=response([['vyAe2','',None,'generic']],[missing])
+        with patch.object(client,'rpc',return_value=reply):
+            self.assertEqual(client.chart(target).outcome,'unavailable')
+            reply.status_code=404
+            with self.assertRaisesRegex(FetchError,'HTTP 404'):client.chart(target)
+
+    def test_apple_empty_feed_with_identity_retains_upstream_time_and_wire_depth(self):
+        target=self.target(500,kind='chart',store='apple',collection='top-paid',category='6015')
+        client=ObservationClient({},None)
+        updated='2026-11-28T19:53:31-07:00'
+        feed={'id':{'label':'https://itunes.apple.com/us/rss/toppaidapplications/limit=200/genre=6015/json'},
+              'updated':{'label':updated}}
+        reply=SimpleNamespace(status_code=200,json=lambda:{'feed':feed},content=b'raw')
+        with patch.object(client,'get',return_value=reply):
+            result=client.chart(target)
+            self.assertEqual((result.coverage,result.requested_depth,result.upstream_updated_at),('chart_empty',200,updated))
+            feed['id']['label']=feed['id']['label'].replace('/us/','/de/')
+            with self.assertRaises(ChartFormatError):client.chart(target)
+            del feed['id']
+            with self.assertRaises(ChartFormatError):client.chart(target)
 
     def test_apple_daily_chart_keeps_all_200_positions_with_optional_icons(self):
         client=ObservationClient({},None)

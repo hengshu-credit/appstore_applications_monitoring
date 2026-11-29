@@ -23,6 +23,12 @@ def media_predicate(alias='i'):
                 AND t.store={alias}.store AND o.item_id={alias}.app_id AND o.position<=50))'''
 
 
+def latest_chart_apps(db,store,ids):
+    return {r['item_id'] for r in db.execute("""SELECT DISTINCT o.item_id
+        FROM observation_items o JOIN observation_targets t ON t.latest_success_id=o.run_id
+        WHERE t.store=%s AND t.kind='chart' AND o.item_id IN %s AND o.position<=50""",(store,ids)).fetchall()}
+
+
 def detail_batch_scope(db,cfg,jobs):
     """Resolve retention once for this same-store commit, including on retries."""
     scoped_media=cfg.get('media_scope','all')=='groups_and_current_charts'
@@ -34,9 +40,7 @@ def detail_batch_scope(db,cfg,jobs):
     media=groups.copy()
     remaining=tuple(identifier for identifier in ids if identifier not in groups)
     if scoped_media and remaining:
-        media.update(r['item_id'] for r in db.execute("""SELECT DISTINCT o.item_id
-            FROM observation_items o JOIN observation_targets t ON t.latest_success_id=o.run_id
-            WHERE t.store=%s AND t.kind='chart' AND o.item_id IN %s AND o.position<=50""",(store,remaining)).fetchall())
+        media.update(latest_chart_apps(db,store,remaining))
     return cfg | {'_detail_groups':groups,'_detail_media':media}
 
 

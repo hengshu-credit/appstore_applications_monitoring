@@ -24,7 +24,7 @@ def work_details(cfg, db, limit, client, *, watchlist=False, managed=False, cash
         counts['missing'] = 0
     batches = 0
     while counts['processed'] < limit and (max_requests is None or batches<max_requests):
-        from .collection_limits import blocked
+        from .collection_limits import blocked, cooling_stores
         if blocked(db,cfg):
             break
         if managed:
@@ -106,7 +106,8 @@ def work_details(cfg, db, limit, client, *, watchlist=False, managed=False, cash
                         counts[('ok' if watchlist and outcome=='missing' else outcome) if accepted else 'stale'] += 1
                     writer.executemany(INSERT_LOG,events)
                 persist_batch(db,save_results,app_keys)
-            if any(isinstance(result,FetchError) and result.retry_after>=300 for result in results):
+            if (any(isinstance(result,FetchError) and result.retry_after>=300 for result in results)
+                    and jobs[0]['store'] not in cooling_stores(db,time.time())):
                 break
         finally:
             client.progress,client.request_guard = old_progress,old_guard

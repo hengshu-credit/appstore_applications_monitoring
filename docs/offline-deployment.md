@@ -1,5 +1,12 @@
 # 单机离线部署与备份
 
+发布脚本会将 Git 版本写入前后端镜像的 OCI 标签。更新后可从运行容器的镜像 ID 核对实际版本。以下命令适用于部署目录中的 Compose 工程。
+
+```sh
+docker image inspect "$(docker inspect --format '{{.Image}}' "$(docker compose ps -q monitor)")" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}'
+docker image inspect "$(docker inspect --format '{{.Image}}' "$(docker compose ps -q frontend)")" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}'
+```
+
 当前部署为 OceanBase + SeaweedFS。`scripts/package_deployment.py` 将前后端、OceanBase 和 SeaweedFS 镜像连同 Compose、配置模板和配置生成脚本打包；不包含业务数据、`.env` 或私有 S3 凭据。
 
 解压到新目录，导入 `images.tar`，运行配置生成脚本，然后启动：

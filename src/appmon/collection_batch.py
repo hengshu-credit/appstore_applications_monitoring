@@ -70,6 +70,15 @@ def defer(db,table,row,error):
         ' WHERE id=%s AND token=%s AND enabled=1',(due,row['id'],row['token'])).rowcount
 
 
+def defer_single(db,table,row,error,task_log,counts):
+    with db:
+        saved=defer(db,table,row,error)
+        state='deferred' if saved else 'stale'
+        task_log.write(state,str(error))
+    counts['processed']+=1
+    counts[state]=counts.get(state,0)+1
+
+
 class BatchWriter:
     """Existing per-target saves join the enclosing batch's transaction."""
     def __init__(self, db):

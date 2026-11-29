@@ -1,13 +1,10 @@
 import html
 import json
-import math
 import re
 import ssl
 import time
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timezone
-from email.utils import parsedate_to_datetime
 from urllib.parse import parse_qs, unquote_plus, urlsplit
 
 import requests
@@ -126,6 +123,8 @@ class Client:
                         raise CollectionDeferred('整体采集已暂停', 60)
                     if delay == 0:
                         break
+                    if store in collection_limits.cooling_stores(self.db,time.time()):
+                        raise CollectionDeferred('商店请求暂时退避，稍后重试', delay)
                     if time.monotonic()+delay >= deadline:
                         raise CollectionDeferred('等待共享限速窗口，稍后重试', delay)
                     self.report('rate_wait', f'等待整体 / 商店限速窗口：{delay:.1f} 秒')
@@ -152,7 +151,11 @@ class Client:
                     if isinstance(e,requests.exceptions.SSLError):
                         details['note']='certificate_verification_failed' if certificate_error else 'tls_connection_error'
                     # Do not persist exception URLs, proxy credentials or bearer tokens.
-                    raise FetchError(type(e).__name__,details=details) from e
+                    delay=0
+                    if not certificate_error and isinstance(e,(requests.ConnectionError,requests.Timeout,requests.exceptions.ChunkedEncodingError)):
+                        delay=collection_limits.cooldown(self.db,self.cfg,store,0,shared=False)
+                        details['retry_after_seconds']=delay
+                    raise FetchError(type(e).__name__,delay,details) from e
                 break
             from .collection_lineage import record_http
             record_http(self.db,store,url,r.status_code,time.monotonic()-started,lane=getattr(self,'lineage_lane',None))
@@ -162,18 +165,9 @@ class Client:
                 raise FetchError(f'HTTP {r.status_code} · 请在数据源配置检查令牌和读取权限')
             if r.status_code in (403, 429) or r.status_code >= 500:
                 if kwargs.get('stream') and callable(getattr(r,'close',None)):r.close()
-                delay = 300
-                value = r.headers.get("Retry-After", "")
-                try:
-                    seconds = float(value)
-                    if math.isfinite(seconds):
-                        delay = max(delay, seconds)
-                except ValueError:
-                    try:
-                        delay = max(delay, (parsedate_to_datetime(value) - datetime.now(timezone.utc)).total_seconds())
-                    except (TypeError, ValueError):
-                        pass
-                delay = collection_limits.cooldown(self.db,self.cfg,store,delay)
+                shared = r.status_code in (403,429)
+                delay = collection_limits.retry_after_seconds(r.headers.get("Retry-After"))
+                delay = collection_limits.cooldown(self.db,self.cfg,store,max(300,delay) if shared else delay,shared=shared)
                 raise FetchError(f"HTTP {r.status_code}", delay, details|dict(status_code=r.status_code,retry_after_seconds=delay))
             if r.status_code not in (200, 404):
                 if kwargs.get('stream') and callable(getattr(r,'close',None)):r.close()

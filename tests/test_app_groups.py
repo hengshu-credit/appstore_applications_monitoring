@@ -2,7 +2,7 @@ import json
 import time
 import unittest
 from datetime import datetime,timezone
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from fastapi.testclient import TestClient
 from appmon import app_groups as groups,app_permissions,metric_facts
 from appmon.db import add_apps,dump
@@ -40,6 +40,16 @@ class GroupRulesTest(unittest.TestCase):
 
 
 class GroupDashboardTest(OceanBaseTestCase):
+    def test_next_request_uses_earliest_available_store_in_filter(self):
+        group_id=self.seed()['id']
+        now=time.time()
+        self.db.executemany('INSERT INTO schedules VALUES(%s,%s)',[
+            ('rate:google',now+900),('rate:global',now+60)])
+        def remaining(store):
+            return groups.dashboard(self.db,self.cfg,group_id,store=store,view='overview')['collection']['cooldown_seconds']
+        with patch('time.time',return_value=now):
+            self.assertEqual([remaining(store) for store in ('all','apple','google')],[60,60,900])
+
     def test_dashboard_views_keep_filtered_rows_counts_and_market_scope(self):
         group_id = self.seed()['id']
         for filters in ({}, {'country':'th','q':'LOAN'}, {'classification':'unverified'}, {'offset':5}):

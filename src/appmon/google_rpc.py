@@ -32,18 +32,19 @@ def parse_frames(text, rpc_ids):
             if not isinstance(frame,list) or frame[:1]!=['wrb.fr']:
                 continue
             if len(frame)<7 or not isinstance(frame[6],str) or frame[6] not in expected:
-                raise FetchError('Google batch response identity missing')
+                raise FetchError('Google batch response identity missing',details={'stage':'response_parse'})
             index=int(frame[6])
             if index in found or frame[1]!=rpc_ids[index]:
-                raise FetchError('Google batch response identity duplicated or mismatched')
+                raise FetchError('Google batch response identity duplicated or mismatched',details={'stage':'response_parse'})
             try:
                 payload=json.loads(frame[2])
                 if not isinstance(payload,list):
                     raise ValueError('Invalid RPC payload')
                 found[index]=payload
             except (TypeError,ValueError):
-                found[index]=FetchError('Google RPC item failed; retry this target separately',60)
-    return [found.get(i,FetchError('Google batch omitted this target; retry separately',60)) for i in range(len(rpc_ids))]
+                stage='rpc_response' if frame[2] is None else 'response_parse'
+                found[index]=FetchError('Google RPC item failed; retry this target separately',60,{'stage':stage})
+    return [found.get(i,FetchError('Google batch omitted this target; retry separately',60,{'stage':'response_parse'})) for i in range(len(rpc_ids))]
 
 
 def rpc_many(client, market, calls):
@@ -58,7 +59,7 @@ def response_body(response):
     try:
         content_type=(getattr(response,'headers',{}) or {}).get('Content-Type','')
         if isinstance(content_type,str) and 'text/html' in content_type.lower():
-            raise FetchError('Google batch returned unexpected content type')
+            raise FetchError('Google batch returned unexpected content type',details={'stage':'response_parse'})
         if not callable(getattr(response,'iter_content',None)):
             raw=response.content or b''
             if len(raw)>GOOGLE_RESPONSE_MAX_BYTES:raise FetchError('Google batch response budget exceeded',details={'batch_budget':True})
@@ -70,8 +71,8 @@ def response_body(response):
             body.extend(chunk)
         raw=bytes(body)
         try:return raw.decode('utf8'),raw
-        except UnicodeDecodeError:raise FetchError('Google response encoding invalid') from None
-    except requests.RequestException as exc:raise FetchError(type(exc).__name__,60) from None
+        except UnicodeDecodeError:raise FetchError('Google response encoding invalid',details={'stage':'response_parse'}) from None
+    except requests.RequestException as exc:raise FetchError(type(exc).__name__,60,{'stage':'http_request'}) from None
     finally:
         if callable(getattr(response,'close',None)):response.close()
 
@@ -93,7 +94,7 @@ def send_rpc(client, market, calls, capacity=20):
             data={'f.req':json.dumps([[[rpc,json.dumps(payload),None,str(i)] for i,(rpc,payload) in enumerate(part)]])},stream=True)
         if response.status_code!=200:
             if callable(getattr(response,'close',None)):response.close()
-            raise FetchError('Google batch endpoint unavailable')
+            raise FetchError('Google batch endpoint unavailable',details={'status_code':response.status_code})
         text,raw=response_body(response)
         return parse_frames(text,[rpc for rpc,_ in part]),raw
 

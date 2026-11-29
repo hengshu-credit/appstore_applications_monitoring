@@ -41,6 +41,52 @@ class DispatcherTest(OceanBaseTestCase):
         self.db.execute('UPDATE keyword_targets SET enabled=0')
         self.assertIsNone(dispatcher.choose(self.db,self.cfg))
 
+    def test_ready_timeout_leaves_other_queues_dispatchable(self):
+        import pymysql
+        probe=dispatcher.ready
+        add_targets(self.db,[dict(store='google',country='us',language='en',keyword='loan')])
+        failures=[]
+        def ready(db,cfg,lane,*args,**kwargs):
+            if lane=='screenshots':
+                failures.append(lane)
+                raise pymysql.DatabaseError(4012,'query timeout')
+            return probe(db,cfg,lane,*args,**kwargs)
+        with patch.object(dispatcher,'ready',side_effect=ready):
+            self.assertEqual(dispatcher.choose(self.db,self.cfg),'keywords')
+            self.assertEqual(dispatcher.choose(self.db,self.cfg),'keywords')
+        self.assertEqual(failures,['screenshots'])
+
+    def test_slow_ready_probe_does_not_hold_other_workers_turn(self):
+        from threading import Event
+        started,release=Event(),Event()
+        probe=dispatcher.ready
+        add_targets(self.db,[dict(store='google',country='us',language='en',keyword='loan')])
+        def ready(db,cfg,lane,*args,**kwargs):
+            if db is self.db and lane=='screenshots':
+                started.set()
+                release.wait(10)
+            return probe(db,cfg,lane,*args,**kwargs)
+        with patch.object(dispatcher,'ready',side_effect=ready), ThreadPoolExecutor(max_workers=2) as pool:
+            first=pool.submit(dispatcher.choose,self.db,self.cfg)
+            peer=connect(self.cfg)
+            try:
+                self.assertTrue(started.wait(5))
+                second=pool.submit(dispatcher.choose,peer,self.cfg)
+                self.assertEqual(second.result(timeout=5),'keywords')
+            finally:
+                release.set()
+                first.result(timeout=5)
+                peer.close()
+
+    def test_timeout_in_claim_yields_to_next_lane(self):
+        import pymysql
+        add_targets(self.db,[dict(store='google',country='us',language='en',keyword='loan')])
+        add_observation_target(self.db,dict(store='google',country='us',language='en',kind='reviews',app_id='com.example.app'))
+        with patch.object(dispatcher,'run_batch',side_effect=pymysql.DatabaseError(4012,'query timeout')):
+            first=dispatcher.dispatch_once(self.db,self.cfg,'monitor')
+        self.assertEqual(first['processed'],0)
+        self.assertEqual(dispatcher.choose(self.db,self.cfg),'reviews')
+
     def test_two_plans_share_one_target_merge_requirements_and_share_result(self):
         base=dict(store='google',country='us',language='en',keywords=['loan'],details=False,name='A')
         a=create_plan(self.db,base|{'keyword_depth':10,'refresh_hours':6})['id'];work_plans(self.db)

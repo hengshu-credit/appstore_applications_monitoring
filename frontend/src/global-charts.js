@@ -154,12 +154,14 @@ export function createGlobalCharts(ctx) {
         : `<a class="chart-title-link" href="${esc(detailUrl(c, b))}" title="${esc(c.name + " " + b.definition.name + "：查看完整榜单 · " + boardMeta(b))}" aria-label="${esc(c.name + " " + b.definition.name + "：查看完整榜单，" + boardMeta(b))}"><span class="chart-title-label">${esc(label)}</span><svg class="chart-title-arrow" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false"><path d="m6 3 5 5-5 5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></a>`;
     const storeName = (c) =>
       c.store === "apple" ? "App Store" : "Google Play";
-    const boardState = (b) =>
-      b.unsupported
+    const boardState = (b) => {
+      if (b.quality === "unavailable") return "来源未提供榜单";
+      if (b.fresh && b.returned_count === 0) return "来源返回空榜";
+      return b.unsupported
         ? "不支持"
         : b.quality === "insufficient_history"
           ? "历史不足"
-          : b.last_error
+          : b.last_error || b.quality === "failed"
             ? "采集异常"
             : b.lease_until > Date.now() / 1000
               ? "采集中"
@@ -168,11 +170,12 @@ export function createGlobalCharts(ctx) {
                 : b.observed_at
                   ? "待更新"
                   : "未采集";
+    };
     const boardMeta = (b) =>
       [
         boardState(b) || "有效观察",
         b.observed_at ? `更新时间：${stamp(b.observed_at)}` : "尚无成功采样",
-        typeof b.returned_count === "number"
+        b.observed_at && typeof b.returned_count === "number"
           ? `返回 ${b.returned_count} 条`
           : "",
         b.last_error,

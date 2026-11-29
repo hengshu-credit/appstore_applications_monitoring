@@ -3,7 +3,7 @@ import json
 import time
 import uuid
 from .db import dump
-from .stores import Client, FetchError
+from .stores import Client, CollectionDeferred, FetchError
 from .monitor import raw_save
 from .collection_limits import settings
 from dataclasses import dataclass
@@ -145,6 +145,10 @@ def work(cfg, db, limit=5, client=None):
                 payload=parse(response.content)
                 from .storage_policy import archive_raw
                 raw_path=archive_raw(db,cfg,'google',[row['app_id']],response.content)
+            except CollectionDeferred as exc:
+                from .collection_batch import defer_single
+                defer_single(db,'app_permission_targets',row|{'token':token},exc,task_log,count)
+                continue
             except FetchError as exc:error=str(exc);delay=exc.retry_after
             except Exception as exc:error='权限采集失败：'+type(exc).__name__
             with db:

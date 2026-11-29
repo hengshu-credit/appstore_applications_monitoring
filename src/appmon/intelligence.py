@@ -6,14 +6,15 @@ import re
 import time
 import uuid
 
-from .collection_batch import pending_due_on_insert, target_settings_update
+from .collection_batch import defer_single, pending_due_on_insert, target_settings_update
+from .collection_limits import store_filter
 from .db import add_apps, dump
 from . import listing_status
 from .ingest import valid_id, disk_check
 from .keywords import observation, comparable, app_coverage
 from .locales import validate_market
 from .monitor import raw_save, save_result
-from .stores import Client, FetchError
+from .stores import Client, CollectionDeferred, FetchError
 from .catalog import BY_ID
 
 
@@ -105,7 +106,7 @@ def add_observation_target(db, value, preserve_existing=False, merge_existing=Fa
 def claim_observation(db, lease_seconds, now=None, target_id=None, refresh=False):
     now = time.time() if now is None else now
     if refresh and target_id is None:raise ValueError('立即采集需要指定榜单目标')
-    where='enabled=1 AND lease_until<=%s';args=[now]
+    where='enabled=1 AND lease_until<=%s'+store_filter(db,now);args=[now]
     if not refresh:where+=' AND due<=%s';args.append(now)
     if target_id is not None:where+=' AND id=%s';args.append(target_id)
     with db:
@@ -124,6 +125,15 @@ def save_observation(db, cfg, target, result=None, error=None, now=None):
     now = time.time() if now is None else now
     if (result is None) == (error is None):
         raise ValueError("Provide one result or error")
+    outcome = result.outcome if result else "error"
+    coverage = result.coverage if result else "unknown"
+    if error and target["kind"]=="chart":
+        from .observation_stores import ChartFormatError
+        details=getattr(error,'details',{})
+        if isinstance(error,ChartFormatError) or details.get('stage')=='response_parse':
+            coverage = "chart_schema_error"
+        elif details.get("stage")=="http_request" or details.get("status_code"):
+            coverage = "chart_request_error"
     if result:
         seen = set()
         for item in result.items:
@@ -151,13 +161,20 @@ def save_observation(db, cfg, target, result=None, error=None, now=None):
             due=daily_slot(target['store'],target['country'],target['collection'],now)+86400
         if not error and current['depth']>target['depth']:
             due = now
+        if outcome=="unavailable":
+            due = now + max(24,current["refresh_hours"])*3600
         db.execute('''INSERT INTO observation_runs(target_id,observed_at,outcome,source,parser_version,coverage,
             returned_count,raw_path,error) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)''',
-                   (target["id"], now, "error" if error else "ok", result.source if result else target["store"],
-                    result.parser_version if result else "observations-v1", result.coverage if result else "unknown",
-                    len(result.items) if result else None, raw, str(error) if error else None))
+                   (target["id"], now, outcome, result.source if result else target["store"],
+                    result.parser_version if result else "observations-v1", coverage,
+                    len(result.items) if outcome=="ok" else None, raw, str(error) if error else None))
         run_id = db.cursor.lastrowid
-        if result:
+        if result and target['kind']=='chart':
+            from .charts import sample_day, ordered_ids_sha256
+            digest=ordered_ids_sha256(item['id'] for item in result.items) if outcome=='ok' else None
+            db.execute('''INSERT INTO chart_samples(run_id,sample_day,requested_depth,upstream_updated_at,ordered_ids_sha256)
+                VALUES(%s,%s,%s,%s,%s)''',(run_id,sample_day(now),result.requested_depth,result.upstream_updated_at,digest))
+        if outcome=="ok":
             if result.items:
                 db.executemany("INSERT INTO observation_items VALUES(%s,%s,%s,%s)",
                                [(run_id,item['id'],i,dump(item)) for i,item in enumerate(result.items,1)])
@@ -241,6 +258,9 @@ def work_observations(cfg, db, limit=10, client=None):
             failure = None
             try:
                 result = client.fetch_observation(target)
+            except CollectionDeferred as exc:
+                defer_single(db,'observation_targets',target,exc,task_log,count)
+                continue
             except (FetchError, ValueError, KeyError, TypeError, IndexError) as exc:
                 failure = exc
                 error = exc if isinstance(exc, FetchError) else FetchError(f"Parser error: {type(exc).__name__}")
@@ -249,12 +269,13 @@ def work_observations(cfg, db, limit=10, client=None):
                 detail = str(error) + "；已安排退避重试"
             else:
                 accepted = save_observation(db, cfg, target, result=result)
-                outcome = "ok"
-                detail = f"返回记录 {len(result.items)} 条"
+                outcome = result.outcome
+                detail = f"返回记录 {len(result.items)} 条" if outcome=="ok" else "已安排下次复核"
             from .pagination import completion_note
             task_log.finish(outcome,accepted,(completion_note(result) or detail) if failure is None else detail,error=failure)
         count["processed"] += 1
-        count[outcome if accepted else "stale"] += 1
+        key=outcome if accepted else "stale"
+        count[key]=count.get(key,0)+1
     return count
 
 

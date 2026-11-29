@@ -18,6 +18,16 @@ class ObservationResult:
     coverage: str
     parser_version: str = "observations-v1"
     pagination: dict | None = None
+    requested_depth: int | None = None
+    upstream_updated_at: str | None = None
+
+    @property
+    def outcome(self):
+        return "unavailable" if self.coverage == "chart_no_data_block" else "ok"
+
+
+class ChartFormatError(FetchError):
+    """The store response could not be interpreted as the requested chart."""
 
 
 def batch_payload(text, rpc):
@@ -40,12 +50,12 @@ def batch_payload(text, rpc):
 def google_chart(payload):
     rows = path(payload, 0, 1, 0, 28, 0)
     if not isinstance(rows, list):
-        raise FetchError("Google chart schema changed")
+        raise ChartFormatError("Google chart schema changed")
     result = []
     for row in rows:
         app_id, name = path(row, 0, 0, 0), path(row, 0, 3)
         if not isinstance(app_id, str) or not valid_id("google", app_id) or not isinstance(name, str):
-            raise FetchError("Google chart item invalid")
+            raise ChartFormatError("Google chart item invalid")
         result.append(dict(id=app_id, app_id=app_id, name=name, icon=path(row, 0, 1, 3, 2),
                            developer=path(row, 0, 14), rating=path(row, 0, 4, 1)))
     return result
@@ -120,11 +130,22 @@ def apple_review_has_next(feed,rows,target,page):
     return more
 
 
-def chart_result(target, items, raw, source):
+def chart_result(target, items, raw, source, *, upstream_updated_at=None):
     depth=target['depth'];items=items[:depth]
     end='depth_reached' if len(items)>=depth else 'source_limit'
-    return ObservationResult(items,raw,source,'returned_chart_range' if end=='depth_reached' else 'chart_source_limit',
-        pagination={'requested':depth,'collected':len(items),'pages':1,'end':end})
+    coverage = 'chart_empty' if not items else ('returned_chart_range' if end=='depth_reached' else 'chart_source_limit')
+    return ObservationResult(items,raw,source,coverage,
+        pagination={'requested':depth,'collected':len(items),'pages':1,'end':end},
+        requested_depth=min(depth,200) if source=='apple-rss-chart' else depth,
+        upstream_updated_at=upstream_updated_at)
+
+
+def google_chart_result(target, payload, raw):
+    # Identified vyAe2 HTTP 200 response with no chart block. The array in
+    # this envelope is distinct from the list of entries inside a chart.
+    if payload == [[None,None,None,[],False,['qgIMCgoKBlNUUkVBTRoA']]] and payload[0][4] is False:
+        return ObservationResult([],raw,'google-play-chart-rpc','chart_no_data_block',requested_depth=target['depth'])
+    return chart_result(target,google_chart(payload),raw,'google-play-chart-rpc')
 
 
 class ObservationClient(Client):
@@ -162,9 +183,9 @@ class ObservationClient(Client):
             if isinstance(payload,FetchError):
                 results.append(payload);continue
             try:
-                results.append(chart_result(t,google_chart(payload),raw,'google-play-chart-rpc'))
-            except (FetchError,ValueError,TypeError,KeyError,IndexError):
-                results.append(FetchError('Google chart batch item invalid; retry separately',60))
+                results.append(google_chart_result(t,payload,raw))
+            except ChartFormatError as exc:
+                results.append(exc)
         return results
 
     def review_batches(self, targets):
@@ -211,34 +232,56 @@ class ObservationClient(Client):
             payload[0][2][1:] = [{"top-free": "topselling_free", "top-paid": "topselling_paid", "top-grossing": "topgrossing",
                                  "new-free":"topselling_new_free","new-paid":"topselling_new_paid","trending":"movers_shakers"}[t["collection"]], t["category"] or "APPLICATION"]
             r = self.rpc(t, "vyAe2", payload)
-            items = google_chart(batch_payload(r.text, "vyAe2"))
-            return chart_result(t,items,r.content,"google-play-chart-rpc")
+            if r.status_code != 200:
+                raise FetchError(f"Google chart HTTP {r.status_code}",details={'status_code':r.status_code})
+            try:
+                data=batch_payload(r.text,"vyAe2")
+            except (FetchError, ValueError) as exc:
+                raise ChartFormatError("Google chart RPC payload invalid") from exc
+            return google_chart_result(t,data,r.content)
         collection = {"top-free": "topfreeapplications", "top-paid": "toppaidapplications", "top-grossing": "topgrossingapplications",
                       "new-free":"newfreeapplications","new-paid":"newpaidapplications"}[t["collection"]]
         genre = f"/genre={t['category']}" if t["category"] else ""
-        r = self.get("apple", f"https://itunes.apple.com/{t['country']}/rss/{collection}/limit={min(t['depth'], 200)}{genre}/json")
+        feed_path=f"/{t['country']}/rss/{collection}/limit={min(t['depth'], 200)}{genre}/json"
+        r = self.get("apple", "https://itunes.apple.com"+feed_path)
         if r.status_code != 200:
-            raise FetchError("Apple chart unavailable for selected collection/category")
-        data = r.json()
-        rows = path(data, "feed", "entry")
-        if rows is None and isinstance(data.get('feed'),dict) and 'id' in data['feed']:rows=[]
+            raise FetchError(f"Apple chart HTTP {r.status_code}",details={'status_code':r.status_code})
+        try:
+            feed=path(r.json(),'feed')
+        except ValueError as exc:
+            raise ChartFormatError("Apple chart JSON invalid") from exc
+        if not isinstance(feed,dict):
+            raise ChartFormatError("Apple chart feed missing")
+        feed_id=path(feed,'id','label')
+        if feed_id is not None and (not isinstance(feed_id,str) or urlsplit(feed_id).path!=feed_path):
+            raise ChartFormatError("Apple chart feed does not match the requested storefront and chart")
+        rows=feed.get("entry", [] if feed_id else None)
         if isinstance(rows,dict):rows=[rows]
         if not isinstance(rows, list):
-            raise FetchError("Apple chart entries missing")
+            raise ChartFormatError("Apple chart entries missing")
         items = []
         for row in rows:
             link=path(row,'id','label')
             if isinstance(link,str):
                 region=urlsplit(link).path.split('/')[1:2]
                 if region and len(region[0])==2 and region[0].lower()!=t['country']:
-                    raise FetchError('Apple chart returned a different country; no fallback')
-            app_id = str(row["id"]["attributes"]["im:id"])
+                    raise ChartFormatError('Apple chart returned a different country; no fallback')
+            app_id = str(path(row,"id","attributes","im:id") or "")
             if not valid_id("apple", app_id):
-                raise FetchError("Apple chart ID invalid")
-            items.append(dict(id=app_id, app_id=app_id, name=row["im:name"]["label"],
+                raise ChartFormatError("Apple chart ID invalid")
+            name=path(row,"im:name","label")
+            if not isinstance(name,str):
+                raise ChartFormatError("Apple chart name invalid")
+            items.append(dict(id=app_id, app_id=app_id, name=name,
                               developer=path(row, "im:artist", "label"), icon=path(row,"im:image",-1,"label") or path(row,"im:image","label"),
                               released=path(row,'im:releaseDate','label')))
-        return chart_result(t,items,r.content,"apple-rss-chart")
+        updated=path(feed,'updated','label')
+        if isinstance(updated,str) and len(updated)<=64:
+            try:
+                if datetime.fromisoformat(updated).tzinfo is None:updated=None
+            except ValueError:updated=None
+        else:updated=None
+        return chart_result(t,items,r.content,"apple-rss-chart",upstream_updated_at=updated)
 
     def reviews(self, t):
         from .pagination import PageWindow

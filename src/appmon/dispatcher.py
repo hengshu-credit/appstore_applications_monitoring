@@ -3,8 +3,9 @@ import logging
 import os
 import socket
 import time
+import pymysql
 
-from .collection_limits import blocked
+from .collection_limits import blocked, cooling_stores, store_filter
 from .db import connect
 from .collection_batch import PAGE_DUE, IMMEDIATE_DUE_MAX, RECOVERY_DUE_MAX
 from .batch_limits import APPLE_DETAIL_MAX,GOOGLE_RPC_MAX,BatchWindow
@@ -13,21 +14,22 @@ log = logging.getLogger(__name__)
 LANES = ('details', 'keywords', 'chart', 'reviews', 'featured', 'permissions', 'icons', 'screenshots', 'pool', 'sources', 'cash_loans')
 
 
-def ready(db, cfg, lane, now, *, due_by=None):
+def ready(db, cfg, lane, now, *, due_by=None, cooling=None):
     due_by = now if due_by is None else due_by
     if lane=='screenshots':
-        from .app_media import active_predicate
-        return db.execute('SELECT 1 FROM app_media_assets a WHERE enabled=1 AND due<=%s AND lease_until<=%s AND '+active_predicate()+' LIMIT 1',(due_by,now)).fetchone() is not None
+        from .app_media import candidates
+        return next(candidates(db,now,due_by,cooling=cooling),None) is not None
     if lane == 'sources':
-        from .source_tasks import admitted
-        return db.execute(f'SELECT 1 FROM collection_source_tasks WHERE {admitted()} AND enabled=1 AND due<=%s AND lease_until<=%s AND failures<3 LIMIT 1',(due_by,now)).fetchone() is not None
+        from .source_tasks import admitted, LOCAL_TASKS
+        scope=store_filter(db,now,cooling=cooling,allow=LOCAL_TASKS)
+        return db.execute(f'SELECT 1 FROM collection_source_tasks WHERE {admitted()} AND enabled=1 AND due<=%s AND lease_until<=%s AND failures<3 {scope} LIMIT 1',(due_by,now)).fetchone() is not None
     if lane == 'cash_loans':
         from .cash_loans import PENDING_JOBS, PENDING
-        sql = f'SELECT 1 FROM {PENDING_JOBS} WHERE {PENDING} AND j.due<=%s AND j.lease_until<=%s LIMIT 1'
+        sql = f'SELECT 1 FROM {PENDING_JOBS} WHERE {PENDING} AND j.due<=%s AND j.lease_until<=%s'
         args = (due_by, now)
     elif lane == 'details':
         sql = '''SELECT 1 FROM watchlist w JOIN jobs j USING(store,app_id,country,language)
-            WHERE w.enabled=1 AND j.due<=%s AND j.lease_until<=%s LIMIT 1'''
+            WHERE w.enabled=1 AND j.due<=%s AND j.lease_until<=%s'''
         args = (due_by, now)
     elif lane == 'pool':
         from .pipelines import configured
@@ -37,7 +39,7 @@ def ready(db, cfg, lane, now, *, due_by=None):
         sql = '''SELECT 1 FROM jobs j WHERE due<=%s AND lease_until<=%s AND language=%s
             AND country IN ('''+','.join('%s' for _ in pool['countries'])+''')
             AND NOT EXISTS (SELECT 1 FROM watchlist w WHERE w.store=j.store AND w.app_id=j.app_id
-                AND w.country=j.country AND w.language=j.language) LIMIT 1'''
+                AND w.country=j.country AND w.language=j.language)'''
         args = (now, now, pool['language'], *pool['countries'])
     else:
         table = {'keywords':'keyword_targets','permissions':'app_permission_targets','icons':'app_icons'}.get(lane,'observation_targets')
@@ -52,8 +54,33 @@ def ready(db, cfg, lane, now, *, due_by=None):
             if cfg.get('media_scope','all')!='all':
                 from .storage_policy import media_predicate
                 sql+=" AND (request_mode<>'auto' OR "+media_predicate(table)+')'
-        sql += ' LIMIT 1'
-    return db.execute(sql,args).fetchone() is not None
+    column='j.store' if lane in ('cash_loans','details','pool') else 'store'
+    return db.execute(sql+store_filter(db,now,column,cooling=cooling)+' LIMIT 1',args).fetchone() is not None
+
+
+def defer_lane(db,lane,exc):
+    code=exc.args[0] if exc.args and isinstance(exc.args[0],int) else '-'
+    log.error('Collection lane %s failed: %s code=%s',lane,type(exc).__name__,code)
+    db.execute('''INSERT INTO schedules VALUES(%s,%s)
+        ON DUPLICATE KEY UPDATE next_at=GREATEST(schedules.next_at,VALUES(next_at))''',('dispatch-retry:'+lane,time.time()+60))
+
+
+def preferred_batch(lanes,turn,focus,available):
+    if focus:
+        preferred=[lane for lane in lanes if lane!='pool']
+        lanes=(['pool']+preferred) if (int(turn)+1)%10==0 else (preferred+['pool'])
+    priority_lanes=[lane for lane in lanes if lane!='pool']
+    lane=next((lane for lane in priority_lanes if available(lane,RECOVERY_DUE_MAX)),None)
+    if lane is not None:
+        candidates=priority_lanes[priority_lanes.index(lane):]
+        for cutoff in (IMMEDIATE_DUE_MAX,PAGE_DUE):
+            urgent=next((name for name in candidates if available(name,cutoff)),None)
+            if urgent:return urgent,cutoff
+        recovery=next((name for name in candidates if available(name,RECOVERY_DUE_MAX)),None)
+        if recovery:return recovery,RECOVERY_DUE_MAX
+    if focus and 1<=(int(turn)+1)%10<=7:
+        lanes=['chart']+[name for name in lanes if name!='chart']
+    return next((name for name in lanes if available(name,None)),None),None
 
 
 def choose_batch(db, cfg):
@@ -67,43 +94,39 @@ def choose_batch(db, cfg):
             AND lease_until<=%s AND failures<3 AND kind IN ('aso_import','aso_report') LIMIT 1""",(time.time(),time.time())).fetchone():
             return 'sources', None
         return None, None
-    with db:
-        from .collection_batch import BatchWriter
-        enroll_defaults(BatchWriter(db),now)
-        # Serialize only the scheduling decision. HTTP happens outside this lock.
-        db.execute("INSERT INTO schedules VALUES('dispatch:turn',0) ON DUPLICATE KEY UPDATE name=schedules.name")
-        turn = db.execute("SELECT next_at FROM schedules WHERE name='dispatch:turn' FOR UPDATE").fetchone()['next_at']
-        scores = {r['name'][9:]:r['next_at'] for r in db.execute("SELECT name,next_at FROM schedules WHERE name LIKE 'dispatch:%'").fetchall()}
+    from .collection_batch import BatchWriter
+    cooling=cooling_stores(db,now)
+    failed={r['name'].split(':',1)[1] for r in db.execute(
+        "SELECT name FROM schedules WHERE name LIKE 'dispatch-retry:%%' AND next_at>%s",(now,)).fetchall()}
+    probes={}
+    def available(lane,cutoff):
+        if lane in failed:return False
+        key=lane,cutoff
+        if key not in probes:
+            try:probes[key]=ready(db,cfg,lane,now,due_by=cutoff,cooling=cooling)
+            except (pymysql.MySQLError,TimeoutError) as exc:
+                defer_lane(db,lane,exc)
+                failed.add(lane)
+                return False
+        return probes[key]
+
+    # Readiness can span several pages. Other dispatchers can reserve turns
+    # while we are probing. Reorder the cached probes if a peer wins our turn.
+    while True:
+        scores={r['name'][9:]:r['next_at'] for r in db.execute(
+            "SELECT name,next_at FROM schedules WHERE name LIKE 'dispatch:%'").fetchall()}
+        turn=scores.get('turn',0)
         lanes=sorted(LANES,key=lambda name:scores.get(name,0))
-        if cfg.get('collection_priority_mode')=='focus':
-            preferred=[lane for lane in lanes if lane!='pool']
-            lanes=(['pool']+preferred) if (int(turn)+1)%10==0 else (preferred+['pool'])
-        now = time.time()
-        priority_lanes = [lane for lane in lanes if lane != 'pool']
-        # Most turns have only ordinary work. Probe each lane for either kind
-        # of priority work before making a narrower pass for explicit refreshes.
-        lane = next((lane for lane in priority_lanes if ready(db,cfg,lane,now,due_by=RECOVERY_DUE_MAX)), None)
-        cutoff = None
-        if lane is not None:
-            candidates = priority_lanes[priority_lanes.index(lane):]
-            urgent = next((name for name in candidates if ready(db,cfg,name,now,due_by=IMMEDIATE_DUE_MAX)), None)
-            if urgent:
-                lane,cutoff=urgent,IMMEDIATE_DUE_MAX
-            else:
-                page=next((name for name in candidates if ready(db,cfg,name,now,due_by=PAGE_DUE)),None)
-                lane,cutoff=(page,PAGE_DUE) if page else (lane,RECOVERY_DUE_MAX)
-        else:
-            # Reserve routine turns for the daily chart backlog. Explicit
-            # submissions were handled above; turn ten still serves the pool.
-            if cfg.get('collection_priority_mode')=='focus' and 1 <= (int(turn)+1)%10 <= 7:
-                lanes=['chart']+[name for name in lanes if name!='chart']
-            lane = next((lane for lane in lanes if ready(db,cfg,lane,now)), None)
-        if lane:
-            db.execute("UPDATE schedules SET next_at=%s WHERE name='dispatch:turn'",(turn+1,))
+        lane,cutoff=preferred_batch(lanes,turn,cfg.get('collection_priority_mode')=='focus',available)
+        with db:
+            enroll_defaults(BatchWriter(db),now)
+            if lane is None:return None,None
+            db.execute("INSERT INTO schedules VALUES('dispatch:turn',0) ON DUPLICATE KEY UPDATE name=schedules.name")
+            if not db.execute("UPDATE schedules SET next_at=%s WHERE name='dispatch:turn' AND next_at=%s",(turn+1,turn)).rowcount:
+                continue
             db.execute('INSERT INTO schedules VALUES(%s,%s) ON DUPLICATE KEY UPDATE next_at=VALUES(next_at)',
                        ('dispatch:'+lane,turn+1))
             return lane, cutoff
-    return None, None
 
 
 def choose(db, cfg):
@@ -160,7 +183,10 @@ def dispatch_once(db, cfg, worker_id):
     lane, due_by = choose_batch(db,cfg)
     if lane is None:
         return {'processed':0,'lane':None}
-    result = run_batch(db,cfg,lane,due_by)
+    try:result=run_batch(db,cfg,lane,due_by)
+    except (pymysql.MySQLError,TimeoutError) as exc:
+        defer_lane(db,lane,exc)
+        result={'processed':0,'error':1}
     db.execute('INSERT INTO schedules VALUES(%s,%s) ON DUPLICATE KEY UPDATE next_at=VALUES(next_at)',(name,time.time()))
     return result | {'lane':lane}
 

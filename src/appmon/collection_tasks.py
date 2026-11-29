@@ -230,8 +230,8 @@ def _enqueue_selected(db, cfg, resource, table, row, action, due, now):
         db.execute("""UPDATE app_icons SET requested=1,request_mode=IF(request_mode='periodic','periodic','once'),
             status='queued' WHERE id=%s""",key)
     if resource=='media':
-        from .app_media import active_predicate
-        if not db.execute('SELECT 1 FROM app_media_assets a WHERE id=%s AND '+active_predicate(),key).fetchone():
+        from .app_media import scoped_assets
+        if not scoped_assets(db,key):
             return 'out_of_scope'
     if action=='refresh' and resource=='sources':
         origin=dict(request_source=row['source'],request_id=row['request_id'],submitted_at=row['created_at'],

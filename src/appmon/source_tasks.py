@@ -11,6 +11,7 @@ from . import ad_sources, ad_channels, intake, task_windows
 from .stores import CollectionDeferred
 
 KINDS = {'aso_popularity':'ASO 关键词热度', 'aso_import':'ASO 热度导入', 'aso_report':'ASO 报告入库', **ad_sources.KINDS}
+LOCAL_TASKS = "kind IN ('aso_import','aso_report')"
 
 
 def admitted(alias='collection_source_tasks', schedule_alias=None):
@@ -216,8 +217,8 @@ def work(db,cfg,*,due_by=None):
     from .storage_policy import storage_guard
     if storage_guard(db,cfg):return {'processed':0}
     local_only=collection_limits.blocked(db,cfg)
-    local_scope=" AND kind IN ('aso_import','aso_report')" if local_only else ''
     now=time.time(); token=uuid.uuid4().hex
+    local_scope=' AND '+LOCAL_TASKS if local_only else collection_limits.store_filter(db,now,allow=LOCAL_TASKS)
     due_by = now if due_by is None else due_by
     try:
         # Serialize only claiming, so simultaneous consumers do not split one compatible batch.

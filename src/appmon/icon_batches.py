@@ -5,7 +5,7 @@ import time
 import uuid
 from .stores import Client, FetchError, CollectionDeferred
 from .collection_batch import can_batch, retry_condition, NETWORK_ERRORS, persist_batch, batch_due_limit
-from .collection_limits import blocked
+from .collection_limits import blocked, store_filter
 from .task_logs import Execution, BatchProgress,start_batch
 from .ingest import disk_check
 
@@ -18,7 +18,7 @@ def claim(db,cfg,limit,client,*,due_by=None):
     source='app_icons i'
     select='SELECT '
     scoped = cfg.get('media_scope','all')!='all'
-    ready='i.requested=1 AND i.enabled=1 AND i.due<=%s AND i.lease_until<=%s AND '+eligible('i')
+    ready='i.requested=1 AND i.enabled=1 AND i.due<=%s AND i.lease_until<=%s AND '+eligible('i')+store_filter(db,now,'i.store')
     scope_filter=''
     first=db.execute(select+'i.* FROM '+source+' WHERE '+ready+' ORDER BY i.due,i.id LIMIT 1',(due_by,now)).fetchone()
     if scoped and first:
