@@ -110,9 +110,11 @@ def apple_review_has_next(feed,rows,target,page):
             raise FetchError('Apple review feed belongs to a different app or storefront')
         if self_link and any(p.startswith('page=') and p!='page='+str(page) for p in parts):
             raise FetchError('Apple returned a different review page')
+        return parts
 
     check_identity(path(feed,'id','label'))
     more=False
+    reached_last=False
     links=feed.get('link')
     if links is None:return bool(rows)
     if isinstance(links,dict):links=[links]
@@ -121,13 +123,20 @@ def apple_review_has_next(feed,rows,target,page):
         attrs=link.get('attributes') if isinstance(link,dict) else None
         if not isinstance(attrs,dict):raise FetchError('Apple review link invalid')
         if attrs.get('rel')=='self':check_identity(attrs.get('href'),self_link=True)
+        if attrs.get('rel')=='last' and not rows:
+            # Some storefronts advertise another page even beyond the end. Only
+            # trust a last-page number in the same app's official feed path.
+            href=attrs.get('href')
+            if isinstance(href,str) and urlsplit(href).hostname=='itunes.apple.com':
+                parts=check_identity(href) or []
+                reached_last=any(f'page={n}' in parts for n in range(1,page+1))
         if attrs.get('rel')=='next':
             href=attrs.get('href')
             if not isinstance(href,str):raise FetchError('Apple review next link invalid')
             # Apple emits the next relation with an empty href on the last
             # page, including valid storefronts with zero reviews.
             if href.strip():more=True
-    return more
+    return more and not reached_last
 
 
 def chart_result(target, items, raw, source, *, upstream_updated_at=None):

@@ -170,10 +170,14 @@ export function createAppInsights(ctx) {
     );
     const url = ctx.safeURL(listing.url);
     const note = versionNote(data.listing, data);
+    const sample = data.listing;
+    const missing = sample?.state === "region_unavailable";
     const store = panel(
       "当前商店资料",
-      `<h3>${esc(listing.name || "等待采集")}</h3>
+      `<h3>${esc(listing.name || (missing ? "当前市场查无应用" : "等待采集"))}</h3>
        <p>版本 ${esc(listing.version || "—")} · ${esc(data.app.category_name || listing.category || "—")}</p>
+       ${sample?.last_success ? `<p class="sub">最近成功采集 ${esc(stamp(sample.last_success))}</p>` : ""}
+       ${missing && sample.checked_at ? `<p class="sub">${esc(stamp(sample.checked_at))} · 商店在当前市场未返回此应用</p>` : ""}
        <p>${esc(listing.summary || "")}</p>
        <details open><summary>描述与版本说明</summary>
          <div class="review-text">${esc(listing.description || "暂无描述")}</div>

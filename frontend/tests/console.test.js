@@ -892,6 +892,56 @@ test("app collect button submits current storefront and shows asynchronous progr
   }
 });
 
+test("an app link selects its market for reads, collection and the completed detail refresh", async () => {
+  const path = "/api/apps/apple/6775405315";
+  let collected = false;
+  const complete = { id: 8, state: "complete", finished: 1, total: 1, errors: 0, tasks: [], scope: "public data" };
+  const { window, calls } = await setup((url) => {
+    if (url === path + "/collect") {
+      collected = true;
+      return complete;
+    }
+    if (url.startsWith(path + "?"))
+      return {
+        ...emptyApp,
+        app: { ...emptyApp.app, name: collected ? "Updated CashBee" : "CashBee" },
+        listing: { state: "available", last_success: collected ? 1795971604 : 1795969881, payload: {} },
+        collection_request: collected ? complete : null,
+      };
+  });
+  try {
+    const doc = window.document;
+    doc.querySelector("#global-country").value = "us";
+    doc.querySelector("#global-language").value = "en";
+    window.location.hash = "app/apple/6775405315?country=kz&language=ru";
+    await tick();
+    assert.equal(doc.querySelector("#global-country").value, "kz");
+    assert.equal(doc.querySelector("#global-language").value, "ru");
+    doc.querySelector("#collect-app-now").click();
+    await tick();
+    const submission = calls.find(c => c.path === path + "/collect");
+    assert.deepEqual(JSON.parse(submission.options.body), { country: "kz", language: "ru" });
+    const reads = calls.filter(c => c.path.startsWith(path + "?"));
+    assert.ok(reads.length >= 2);
+    assert.ok(reads.every(c => {
+      const query = new URLSearchParams(c.path.split("?")[1]);
+      return query.get("country") === "kz" && query.get("language") === "ru";
+    }));
+    assert.equal(doc.querySelector(".app-detail-hero .appname").textContent, "Updated CashBee");
+    assert.match(doc.querySelector("#app-profile-layout").textContent, /最近成功采集/);
+    doc.querySelector("#detail-tab-ads").click();
+    doc.querySelector("#global-country").value = "th";
+    doc.querySelector("#global-country").dispatchEvent(new window.Event("change"));
+    await tick();
+    const params = new URLSearchParams(window.location.hash.split("?")[1]);
+    assert.equal(params.get("country"), "th");
+    assert.equal(params.get("section"), "ads");
+    assert.equal(doc.querySelector("#global-country").value, "th");
+  } finally {
+    await window.happyDOM.close();
+  }
+});
+
 test("app collection keeps the user's subtask disclosure through polling and completion", async () => {
   const path = "/api/apps/apple/123";
   const tasks = [
@@ -949,6 +999,44 @@ test("app collection keeps the user's subtask disclosure through polling and com
     await tick();
     assert.match(doc.querySelector("#app-collection-progress .callout").textContent, /0\/2/);
     assert.equal(details().open, false, "another plan inherited the previous expansion");
+  } finally {
+    await window.happyDOM.close();
+  }
+});
+
+test("a transient detail read failure after completion retries the same market", async () => {
+  let collected = false, rejectOnce = true, retry;
+  const report = { id: 5, state: "complete", finished: 1, total: 1, errors: 0,
+    tasks: [{kind: "details", label: "123", state: "complete", outcome: "missing"}] };
+  const {window} = await setup((url) => {
+    if (url === "/api/apps/apple/123/collect") {
+      collected = true;
+      return report;
+    }
+    if (url.startsWith("/api/apps/apple/123?")) {
+      if (collected && rejectOnce) {
+        rejectOnce = false;
+        throw Error("temporary read error");
+      }
+      return {...emptyApp, collection_request: collected ? report : null};
+    }
+  });
+  try {
+    const doc = window.document;
+    window.location.hash = "app/apple/123?country=us&language=en";
+    await tick();
+    const original = window.setTimeout.bind(window);
+    window.setTimeout = (callback, delay, ...args) => {
+      if (delay !== 3000) return original(callback, delay, ...args);
+      retry = callback;
+    };
+    doc.querySelector("#collect-app-now").click();
+    await tick();
+    assert.ok(retry);
+    await retry();
+    await tick();
+    assert.match(doc.querySelector("#app-collection-progress .callout").textContent, /US 区未返回此应用/);
+    assert.equal(doc.querySelector("#collect-app-now").disabled, false);
   } finally {
     await window.happyDOM.close();
   }

@@ -165,6 +165,27 @@ class CollectionDepthTest(unittest.TestCase):
             client.reviews(target)
         client.session.close()
 
+    def test_apple_empty_page_beyond_declared_last_page_finishes_despite_next_link(self):
+        client=ObservationClient({},None)
+        target=self.target(500,store='apple',app_id='6775405315',country='kz',language='ru')
+        def url(page):
+            return f'https://itunes.apple.com/kz/rss/customerreviews/page={page}/id=6775405315/sortby=mostrecent/json'
+        def get(store,address):
+            page=int(address.split('page=')[1].split('/')[0])
+            feed={'id':{'label':url(page)},'link':[
+                {'attributes':{'rel':'last','href':url(1).replace('/json','/xml')+'?urlDesc='+address}},
+                {'attributes':{'rel':'next','href':url(page+1)}}]}
+            if page==1:
+                feed['entry']=[{'id':{'label':str(i)},'im:rating':{'label':'5'},'content':{'label':'review'},
+                                'title':{'label':'title'}} for i in range(9)]
+            data={'feed':feed}
+            return SimpleNamespace(status_code=200,text=json.dumps(data),json=lambda:data)
+        with patch.object(client,'get',side_effect=get):
+            result=client.reviews(target)
+        self.assertEqual(result.pagination,dict(requested=500,collected=9,pages=2,end='source_exhausted'))
+        self.assertEqual([r['id'] for r in result.items],[str(i) for i in range(9)])
+        client.session.close()
+
     def test_apple_short_pages_follow_navigation_and_source_limit_is_explicit(self):
         client=ObservationClient({},None);pages=[]
         def get(store,url):

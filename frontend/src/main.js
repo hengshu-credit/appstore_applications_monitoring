@@ -674,6 +674,11 @@ async function applications(rev, filters = {}, page = 1, limit = 50) {
   );
 }
 let appProgressTimer = null;
+function appMarketHash(path, params = new URLSearchParams()) {
+  params.set("country", $("#global-country").value);
+  params.set("language", $("#global-language").value || "auto");
+  return path + "?" + params.toString();
+}
 const detailLogs = createTaskLogViewer({ api, esc, stamp });
 function appChartRankings(store, rows, title = "榜单表现") {
   return panel(title,
@@ -890,7 +895,9 @@ async function appDetail(store, id, rev = ++revision, previousProgress = null) {
       );
     }
     const state = progressState[report.state] || report.state;
-    $(".callout", progress).textContent = `${state} · ${report.finished}/${report.total} 项已结束 · ${report.expired ?? 0} 项已过期 · ${report.errors} 项失败`;
+    const missing = report.tasks.some(t => t.kind === "details" && t.outcome === "missing");
+    $(".callout", progress).textContent = `${state} · ${report.finished}/${report.total} 项已结束 · ${report.expired ?? 0} 项已过期 · ${report.errors} 项失败` +
+      (missing ? ` · 商店在 ${m.country.toUpperCase()} 区未返回此应用` : "");
     $("p.sub", progress).textContent = report.scope;
     $("[data-app-subtasks]", progress).innerHTML = table(
       ["采集项", "目标", "状态", "日志"],
@@ -910,7 +917,7 @@ async function appDetail(store, id, rev = ++revision, previousProgress = null) {
           ad_reddit: "Reddit 广告",
         }[t.kind]),
         esc(t.label),
-        esc({
+        esc(t.kind === "details" && t.outcome === "missing" ? "当前市场查无应用" : ({
           expired: "已过期",
           configuring: "配置中",
           scheduled: "等待执行",
@@ -921,7 +928,7 @@ async function appDetail(store, id, rev = ++revision, previousProgress = null) {
           paused: "已暂停",
           error: "等待重试",
           skipped: "已跳过，需手动提交",
-        }[t.state] || t.state),
+        }[t.state] || t.state)),
         t.ref
           ? `<button class="link" data-app-log-resource="${esc(t.ref.resource)}" data-app-log-id="${esc(t.ref.id)}">日志</button>`
           : "等待配置",
@@ -936,9 +943,7 @@ async function appDetail(store, id, rev = ++revision, previousProgress = null) {
               qs({ country: m.country, language: m.language }),
           );
           if (rev !== revision) return;
-          if (next?.state !== "running") {
-            await appDetail(store, id, ++revision, progress);
-          } else refreshProgress(next);
+          await updateCollection(next);
         } catch (e) {
           if (rev === revision) {
             toast(e.message);
@@ -947,6 +952,25 @@ async function appDetail(store, id, rev = ++revision, previousProgress = null) {
         }
       }, 3000);
   };
+  async function updateCollection(report) {
+    refreshProgress(report);
+    if (!report || report.state === "running") return;
+    // A POST can return a completed plan immediately. Both paths need a new snapshot.
+    async function reloadDetail() {
+      const refreshRev = ++revision;
+      $("#collect-app-now").disabled = true;
+      try {
+        await appDetail(store, id, refreshRev, progress);
+      } catch (error) {
+        if (refreshRev !== revision) return;
+        toast("读取最新应用详情失败，正在重试：" + error.message);
+        appProgressTimer = setTimeout(() => {
+          if (refreshRev === revision) reloadDetail();
+        }, 3000);
+      }
+    }
+    await reloadDetail();
+  }
   refreshProgress(data.collection_request);
   $("#collect-app-now").onclick = async () => {
     const b = $("#collect-app-now");
@@ -957,8 +981,8 @@ async function appDetail(store, id, rev = ++revision, previousProgress = null) {
         { country: m.country, language: m.language },
       );
       if (rev === revision) {
-        toast("已安排采集，可查看下方进度和日志");
-        refreshProgress(result);
+        if (result?.state === "running") toast("已安排采集，可查看下方进度和日志");
+        await updateCollection(result);
       }
     } catch (e) {
       toast(e.message);
@@ -2023,7 +2047,17 @@ async function render({ sessionVerified = false } = {}) {
       saveMarket();
     }
     if (["app", "aso"].includes(parts[0]) && parts.length === 3) {
-      $("#global-store").value = decodeURIComponent(parts[1]);
+      const store = decodeURIComponent(parts[1]);
+      const params = new URLSearchParams(location.hash.split("?")[1]);
+      const country = params.get("country")?.toLowerCase();
+      const language = params.get("language")?.toLowerCase().replaceAll("_", "-");
+      if (!["apple", "google"].includes(store) ||
+          (country != null && !/^[a-z]{2}$/.test(country)) ||
+          (language != null && language !== "auto" && !/^[a-z]{2,3}(?:-[a-z]{4})?(?:-[a-z]{2}|-[0-9]{3})?$/.test(language)))
+        throw Error("应用链接的商店、国家或语言无效");
+      $("#global-store").value = store;
+      if (country) $("#global-country").value = country;
+      if (language || country) $("#global-language").value = language || "auto";
       saveMarket();
     }
     await selectors.ready();
@@ -2078,12 +2112,12 @@ document.addEventListener("click", async (event) => {
       )
         $("#global-language").value = el.dataset.language;
       saveMarket();
-      const nextHash =
-        "app/" +
-        encodeURIComponent(el.dataset.store) +
-        "/" +
-        encodeURIComponent(el.dataset.app) +
-        (el.dataset.appSection === "ads" ? "?section=ads" : "");
+      const params = new URLSearchParams();
+      if (el.dataset.appSection === "ads") params.set("section", "ads");
+      const nextHash = appMarketHash(
+        "app/" + encodeURIComponent(el.dataset.store) + "/" + encodeURIComponent(el.dataset.app),
+        params,
+      );
       if (location.hash.slice(1) === nextHash) await render();
       else location.hash = nextHash;
     } else if (el.dataset.target) location.hash = "target/" + el.dataset.target;
@@ -2149,6 +2183,10 @@ $("#refresh-page").addEventListener("click", render);
     if (parts[0] === "keyword") {
       location.hash = "keywords";
       return;
+    }
+    if (["app", "aso"].includes(parts[0]) && parts.length === 3) {
+      const [path, query] = location.hash.split("?");
+      history.replaceState(null, "", appMarketHash(path, new URLSearchParams(query)));
     }
     render();
   }),
