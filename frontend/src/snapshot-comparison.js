@@ -73,9 +73,9 @@ export function mountSnapshotComparison(host, data, { esc, stamp, snapshotMedia 
   const caption = (s) => `${s.payload?.version || "版本未知"} · ${stamp(s.observed_at)}`;
   const options = snapshots.map((s, index) => `<option value="${index}">${esc(caption(s))}</option>`).join("");
   const multiple = snapshots.length > 1;
-  const selector = (name, label) => `<label>${label}<select name="${name}" aria-label="${label}">${options}</select></label>`;
-  host.innerHTML = `<div class="snapshot-selectors">${multiple ? selector("base", "左侧 · 基准快照") : ""}${selector("target", multiple ? "右侧 · 对比快照" : "已保存快照")}</div>
-    <div class="snapshot-previews"></div>
+  const column = (name, label) => `<div class="snapshot-column"><label>${label}<select name="${name}" aria-label="${label}">${options}</select></label>
+    <section class="snapshot-preview" aria-label="${label}"></section></div>`;
+  host.innerHTML = `<div class="snapshot-previews">${multiple ? column("base", "基准快照") : ""}${column("target", multiple ? "对比快照" : "已保存快照")}</div>
     ${multiple ? '<div class="snapshot-diff-tools"><strong aria-live="polite"></strong><label><input type="checkbox" checked>只看差异</label></div>' : '<p class="sub">当前市场仅有一份快照。</p>'}
     <div class="snapshot-diff-fields"></div>`;
   const base = host.querySelector('[name="base"]'), target = host.querySelector('[name="target"]');
@@ -87,9 +87,9 @@ export function mountSnapshotComparison(host, data, { esc, stamp, snapshotMedia 
   }
   function preview(s) {
     const note = versionNote(s, data);
-    return `<section class="snapshot-preview"><h3>${esc(caption(s))}</h3>
+    return `<h3>${esc(caption(s))}</h3>
       <h4>开发者更新说明</h4>${note ? `<div class="snapshot-note">${esc(note.text)}</div>${note.supplemental ? `<small class="sub">取自同版本的其他商店记录${note.at ? " · " + esc(stamp(note.at)) : ""}</small>` : ""}` : '<p class="sub">此市场未采集到该版本的开发者更新说明。</p>'}
-      ${snapshotMedia(s.payload || {})}</section>`;
+      ${snapshotMedia(s.payload || {})}`;
   }
   function valueCell(value, side, kind, key) {
     if (value === null) return '<div class="snapshot-value sub">—</div>';
@@ -125,7 +125,9 @@ export function mountSnapshotComparison(host, data, { esc, stamp, snapshotMedia 
   }
   function render() {
     const pair = multiple ? [snapshots[base.value], snapshots[target.value]] : [snapshots[0]];
-    host.querySelector(".snapshot-previews").innerHTML = pair.map(preview).join("");
+    host.querySelectorAll(".snapshot-preview").forEach((card, i) => {
+      card.innerHTML = preview(pair[i]);
+    });
     renderFields();
   }
   base?.addEventListener("change", render);

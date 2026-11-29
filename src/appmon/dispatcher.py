@@ -8,7 +8,7 @@ import pymysql
 from .collection_limits import blocked, cooling_stores, store_filter
 from .db import connect
 from .collection_batch import PAGE_DUE, IMMEDIATE_DUE_MAX, RECOVERY_DUE_MAX
-from .batch_limits import APPLE_DETAIL_MAX,GOOGLE_RPC_MAX,BatchWindow
+from .batch_limits import APPLE_DETAIL_MAX,GOOGLE_RPC_MAX,BatchWindow,keyword_batch_size
 
 log = logging.getLogger(__name__)
 LANES = ('details', 'keywords', 'chart', 'reviews', 'featured', 'permissions', 'icons', 'screenshots', 'pool', 'sources', 'cash_loans')
@@ -145,7 +145,7 @@ def run_batch(db, cfg, lane, due_by=None):
     from .app_permissions import PermissionClient
     client = (PermissionClient if lane=='permissions' else KeywordClient if lane=='keywords' else ObservationClient if lane in ('chart','reviews','featured') else Client)(cfg,db)
     client.lineage_lane = lane
-    size = client.cfg.get('google_rpc_batch_size',20)
+    size = keyword_batch_size(cfg) if lane=='keywords' else cfg.get('google_rpc_batch_size',20)
     try:
         if lane=='screenshots':
             from .app_media import work
