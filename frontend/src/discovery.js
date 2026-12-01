@@ -1,3 +1,4 @@
+import { icon } from "./icons.js";
 import { pagination, bindPagination } from "./pagination.js";
 import { filterBar, filterFields } from "./filter-bar.js";
 // Discovery views share the console's market controls and evidence semantics.
@@ -218,6 +219,13 @@ export function createDiscoveryPages(ctx) {
         ? []
         : [{ key: "context" + i, label, cell: (r) => r._source._cells[i] }],
     );
+    const columnPicker = `
+      <button type="button" id="discovery-columns-trigger" class="secondary" popovertarget="discovery-columns">
+        显示列${icon("chevron")}
+      </button>
+      <div id="discovery-columns" class="filter-popover" popover="auto" role="group" aria-labelledby="discovery-columns-trigger">
+        ${contextColumns.map((c) => `<label class="check-label"><input type="checkbox" data-show-column="${c.key}" checked>${esc(c.label)}</label>`).join("")}
+      </div>`;
     const applicationRows = await appRows(
       rows.map((r, i) => ({ ...r, _cells: cells[i] })),
       { scope: m, leadingColumns: contextColumns },
@@ -321,7 +329,7 @@ export function createDiscoveryPages(ctx) {
             ],
             s,
           )}</div></details>`,
-        })}<p class="callout">${esc(notes)}</p><div class="toolbar"><button id="discovery-select" class="secondary">选择前50项</button><button id="discovery-watch" class="secondary">加入重点监控</button><button id="discovery-csv" class="secondary">导出当前结果</button>${d.target ? '<button id="discovery-refresh" class="secondary">立即采集基榜</button>' : ""}<details><summary>显示列</summary>${contextColumns.map((c) => `<label><input type="checkbox" data-show-column="${c.key}" checked>${esc(c.label)}</label>`).join("")}</details><span class="sub">显示 ${rows.length} 条${d.total != null ? ` / ${d.total} 条` : ""}；增长列表最多200条。未采集历史不补零。</span></div>${panel(s.mode === "store" ? esc(d.definition.name) : "增长发现", '<div id="discovery-results">' + applicationRows + "</div>")}${
+        })}<p class="callout">${esc(notes)}</p><div class="toolbar"><button id="discovery-select" class="secondary">选择前50项</button><button id="discovery-watch" class="secondary">加入重点监控</button><button id="discovery-csv" class="secondary">导出当前结果</button>${d.target ? '<button id="discovery-refresh" class="secondary">立即采集基榜</button>' : ""}${columnPicker}<span class="sub">显示 ${rows.length} 条${d.total != null ? ` / ${d.total} 条` : ""}；增长列表最多200条。未采集历史不补零。</span></div>${panel(s.mode === "store" ? esc(d.definition.name) : "增长发现", '<div id="discovery-results">' + applicationRows + "</div>")}${
           s.mode === "store"
             ? panel(
                 "离开已观察榜单范围",
