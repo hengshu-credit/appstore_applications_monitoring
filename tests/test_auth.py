@@ -1,5 +1,6 @@
 import concurrent.futures
 import time
+import unittest
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
@@ -8,6 +9,26 @@ from appmon import auth
 from appmon.db import connect
 from appmon.web import create_app
 from test_monitor import OceanBaseTestCase
+
+
+class CorsTest(unittest.TestCase):
+    def test_cross_origin_preflight_and_response(self):
+        client = TestClient(create_app({}))
+        for origin in ('https://client.example', 'http://localhost:4200', 'null'):
+            with self.subTest(origin=origin):
+                headers = {'Origin': origin, 'Sec-Fetch-Site': 'cross-site'}
+                preflight = client.options('/api/watchlist', headers=headers | {
+                    'Access-Control-Request-Method': 'POST',
+                    'Access-Control-Request-Headers': 'content-type,x-csrf-token',
+                })
+                self.assertEqual(preflight.status_code, 200)
+                self.assertIn('POST', preflight.headers['access-control-allow-methods'])
+                self.assertIn('x-csrf-token', preflight.headers['access-control-allow-headers'])
+                response = client.get('/unmapped', headers=headers)
+                self.assertEqual(response.status_code, 404)
+                for result in (preflight, response):
+                    self.assertEqual(result.headers['access-control-allow-origin'], '*')
+                    self.assertNotIn('access-control-allow-credentials', result.headers)
 
 
 class AccountTest(OceanBaseTestCase):

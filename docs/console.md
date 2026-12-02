@@ -62,6 +62,8 @@ flowchart LR
 
 首次访问注册超级管理员，后续使用账号密码登录。HTTPS 部署设置 `APPMON_COOKIE_SECURE=true`。`APPMON_ALLOWED_HOSTS` 为允许访问的前端域名列表，逗号分隔，不含端口。默认仅 localhost/127.0.0.1。前端与 API 默认端口分别5173、8765，均只绑定宿主机回环地址。
 
+API 允许任意来源发起无凭据跨域请求。例如，其他网页可以使用 `fetch("http://127.0.0.1:8765/health", {credentials: "omit"})` 读取健康状态。业务接口仍要求登录，控制台会话 Cookie 仅供同源访问。
+
 ```powershell
 docker compose -f compose.yaml --env-file .env --profile console config --quiet
 docker compose -f compose.yaml --env-file .env --profile console up -d --build mysql web console frontend

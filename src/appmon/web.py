@@ -1,4 +1,4 @@
-"""Same-origin console and HTTP API; a database connection per request."""
+"""Console and HTTP API with a database connection per request."""
 import csv
 import io
 import json
@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, APIRouter, Depends, HTTPException, Request, Query, Body
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 import pymysql
 from botocore.exceptions import BotoCoreError, ClientError
@@ -61,11 +62,10 @@ def create_app(cfg):
         configured = os.environ.get("APPMON_ALLOWED_HOSTS", "localhost,127.0.0.1,[::1],testserver").split(",")
         if urlsplit("http://" + host).hostname not in configured:
             return JSONResponse({"detail": "Host not allowed"}, status_code=403)
-        origin = request.headers.get("origin")
-        if origin and (urlsplit(origin).netloc != host or urlsplit(origin).scheme not in ("http", "https")):
-            return JSONResponse({"detail": "Cross-origin requests are disabled"}, status_code=403)
-        if request.headers.get("sec-fetch-site") == "cross-site":
-            return JSONResponse({"detail": "Cross-site requests are disabled"}, status_code=403)
+        if auth.COOKIE in request.cookies:
+            origin = request.headers.get("origin")
+            if (origin and origin not in (f"http://{host}", f"https://{host}")) or request.headers.get("sec-fetch-site") == "cross-site":
+                return JSONResponse({"detail": "Cross-origin account sessions are disabled"}, status_code=403)
         if request.method not in ("GET", "HEAD", "OPTIONS"):
             body_limit = 64 * 1024 * 1024 if request.url.path == '/api/data-sources/marketdata/datasets' else 5_000_000
             length = request.headers.get("content-length", "0")
@@ -84,6 +84,11 @@ def create_app(cfg):
         response.headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' https: data:; media-src 'self' https:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"
         response.headers["Cache-Control"] = "no-store"
         return response
+
+    app.add_middleware(
+        CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"],
+        allow_credentials=False,
+    )
 
     @app.exception_handler(ValueError)
     async def invalid(request, exc):
