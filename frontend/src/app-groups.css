@@ -430,6 +430,15 @@
 .member-identity .appicon-wrap {
   flex: none;
 }
+.group-workspace .appicon-wrap .appicon-refresh {
+  opacity: 0;
+  pointer-events: none;
+}
+.group-workspace .appicon-wrap:hover .appicon-refresh,
+.group-workspace .appicon-wrap .appicon-refresh:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
 .member-country small {
   color: var(--muted);
 }
